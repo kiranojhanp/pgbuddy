@@ -705,6 +705,8 @@ type TableState<T extends Row> = {
   uniqueWhere?: boolean;
   defaultTake?: number;
   signal?: AbortSignal;
+  /** @internal Chain state is already snapshotted and can be shared. */
+  trusted?: boolean;
 };
 
 /**
@@ -712,14 +714,16 @@ type TableState<T extends Row> = {
  * object cannot change a query after it was built (or, for ZodTable, after it
  * was validated). Predicates are immutable and shared as-is.
  */
-function copyWhereInputs<T extends Row>(inputs?: readonly WhereInput<T>[]): WhereInput<T>[] {
-  return (inputs ?? []).map((input) => {
-    if (isPredicate(input)) return input;
+function copyWhereInput<T extends Row>(input: WhereInput<T>): WhereInput<T> {
+  if (isPredicate(input)) return input;
 
-    return Array.isArray(input)
-      ? (input.map((condition) => ({ ...condition })) as WhereCondition<T>[])
-      : { ...input };
-  });
+  return Array.isArray(input)
+    ? (input.map((condition) => ({ ...condition })) as WhereCondition<T>[])
+    : { ...input };
+}
+
+function copyWhereInputs<T extends Row>(inputs?: readonly WhereInput<T>[]): WhereInput<T>[] {
+  return (inputs ?? []).map(copyWhereInput);
 }
 
 function omitUndefined<T>(value: T): T {
@@ -787,11 +791,11 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   private takeValue?: number;
   private orderByValue?: SortSpec<T>[];
   private orderByRawValue?: SqlFragment;
-  private columns?: string[];
+  private columns?: readonly string[];
   private lockValue?: { mode: LockMode; skipLocked?: boolean; noWait?: boolean };
   private distinctValue: boolean;
-  private distinctOnValue?: string[];
-  private distinctOnExprValue?: SqlFragment[];
+  private distinctOnValue?: readonly string[];
+  private distinctOnExprValue?: readonly SqlFragment[];
   private cursorValue?: Partial<T>;
   private strictNames: boolean;
   private allowSchema: boolean;
@@ -808,28 +812,64 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   constructor(sql: Sql<Record<string, unknown>>, tableName: string, state?: TableState<T>) {
     this.sql = sql;
     this.tableName = tableName;
-    this.whereInputs = copyWhereInputs(state?.whereInputs);
-    this.selectedFields = [...(state?.selectedFields ?? state?.columns ?? ["*"])] as unknown as K;
+
+    const trusted = state?.trusted === true;
+    const selected = state?.selectedFields ?? state?.columns ?? ["*"];
+
+    this.whereInputs = trusted
+      ? ((state?.whereInputs ?? []) as WhereInput<T>[])
+      : copyWhereInputs(state?.whereInputs);
+    this.selectedFields = (trusted ? selected : [...selected]) as unknown as K;
     this.skipValue = state?.skipValue;
     this.takeValue = state?.takeValue;
-    this.orderByValue = state?.orderByValue?.map((spec) => ({ ...spec }));
+    this.orderByValue = trusted
+      ? state?.orderByValue
+      : state?.orderByValue?.map((spec) => ({ ...spec }));
     this.orderByRawValue = state?.orderByRawValue;
-    this.columns = state?.columns ? [...state.columns] : undefined;
-    this.lockValue = state?.lockValue ? { ...state.lockValue } : undefined;
+    this.columns = trusted ? state?.columns : state?.columns ? [...state.columns] : undefined;
+    this.lockValue = trusted
+      ? state?.lockValue
+      : state?.lockValue
+        ? { ...state.lockValue }
+        : undefined;
     this.distinctValue = Boolean(state?.distinctValue);
-    this.distinctOnValue = state?.distinctOnValue ? [...state.distinctOnValue] : undefined;
-    this.distinctOnExprValue = state?.distinctOnExprValue
-      ? [...state.distinctOnExprValue]
-      : undefined;
-    this.cursorValue = state?.cursorValue ? { ...state.cursorValue } : undefined;
+    this.distinctOnValue = trusted
+      ? state?.distinctOnValue
+      : state?.distinctOnValue
+        ? [...state.distinctOnValue]
+        : undefined;
+    this.distinctOnExprValue = trusted
+      ? state?.distinctOnExprValue
+      : state?.distinctOnExprValue
+        ? [...state.distinctOnExprValue]
+        : undefined;
+    this.cursorValue = trusted
+      ? state?.cursorValue
+      : state?.cursorValue
+        ? { ...state.cursorValue }
+        : undefined;
     this.strictNames = Boolean(state?.strictNames);
     this.allowSchema = Boolean(state?.allowSchema);
-    this.allowedColumns = state?.allowedColumns ? [...state.allowedColumns] : undefined;
-    this.columnMap = state?.columnMap ? { ...state.columnMap } : undefined;
-    this.columnCodecs = state?.columnCodecs ? { ...state.columnCodecs } : undefined;
+    this.allowedColumns = trusted
+      ? state?.allowedColumns
+      : state?.allowedColumns
+        ? [...state.allowedColumns]
+        : undefined;
+    this.columnMap = trusted
+      ? state?.columnMap
+      : state?.columnMap
+        ? { ...state.columnMap }
+        : undefined;
+    this.columnCodecs = trusted
+      ? state?.columnCodecs
+      : state?.columnCodecs
+        ? { ...state.columnCodecs }
+        : undefined;
     this.maxTake = state?.maxTake ?? DEFAULT_MAX_TAKE;
     this.maxSkip = state?.maxSkip;
-    this.uniqueKeys = state?.uniqueKeys?.map((columns) => [...columns]);
+    this.uniqueKeys = trusted
+      ? state?.uniqueKeys
+      : state?.uniqueKeys?.map((columns) => [...columns]);
     this.uniqueWhere = Boolean(state?.uniqueWhere);
     this.defaultTake = state?.defaultTake;
     this.signalValue = state?.signal;
@@ -980,6 +1020,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       uniqueWhere: this.uniqueWhere,
       defaultTake: this.defaultTake,
       signal: this.signalValue,
+      trusted: true,
       ...next,
     });
   }
@@ -1023,7 +1064,8 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   select<K2 extends SelectKeys<T>>(fields: K2): Table<T, K2, I> {
     return new Table<T, K2, I>(this.sql, this.tableName, {
       whereInputs: this.whereInputs,
-      selectedFields: fields,
+      selectedFields: [...fields] as K2,
+      trusted: true,
       skipValue: this.skipValue,
       takeValue: this.takeValue,
       orderByValue: this.orderByValue,
@@ -1069,7 +1111,10 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       throw new QueryError(Errors.WHERE.INVALID_UNIQUE(keys.join(", ")), { code: "INVALID_WHERE" });
     }
 
-    return this.clone({ whereInputs: [...this.whereInputs, where], uniqueWhere: true });
+    return this.clone({
+      whereInputs: [...this.whereInputs, copyWhereInput(where)],
+      uniqueWhere: true,
+    });
   }
 
   /**
@@ -1119,7 +1164,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
    * ```
    */
   where(conditions: WhereInput<T>): Table<T, K, I> {
-    return this.clone({ whereInputs: [...this.whereInputs, conditions] });
+    return this.clone({ whereInputs: [...this.whereInputs, copyWhereInput(conditions)] });
   }
 
   /**
@@ -1225,7 +1270,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
    * ```
    */
   orderBy(spec: SortSpec<T>[]): Table<T, K, I> {
-    return this.clone({ orderByValue: spec });
+    return this.clone({ orderByValue: spec.map((entry) => ({ ...entry })) });
   }
 
   /**
@@ -1280,6 +1325,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       {
         whereInputs: this.whereInputs,
         selectedFields: remaining as unknown as SelectKeys<T>,
+        trusted: true,
         skipValue: this.skipValue,
         takeValue: this.takeValue,
         orderByValue: this.orderByValue,
@@ -1797,11 +1843,15 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   async findManyAndCount<X extends ComputedMap = Record<never, never>>(
     options?: ComputedOptions<X>
   ): Promise<{ rows: Array<SelectFields<T, K>[0] & ComputedResult<X>>; total: number }> {
-    const selectQuery = this.buildSelectQuery(options?.computed);
+    const selectWhere = buildWhereInputs(this.sql, this.selectWhereInputs(), this.nameOptions());
+    const countWhere = this.cursorValue
+      ? buildWhereInputs(this.sql, this.whereInputs, this.nameOptions())
+      : selectWhere;
+    const selectQuery = this.buildSelectQuery(options?.computed, selectWhere);
     const countQuery = this.sql<Array<{ count: number }>>`
       SELECT COUNT(*)::int AS count
       FROM ${this.sql(this.tableName)}
-      ${buildWhereInputs(this.sql, this.whereInputs, this.nameOptions())}
+      ${countWhere}
     `;
     if (this.signalValue) {
       selectQuery.signal(this.signalValue);
@@ -2224,6 +2274,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
         new Table<T, K, I>(txSql as unknown as Sql<Record<string, unknown>>, this.tableName, {
           whereInputs: this.whereInputs,
           selectedFields: this.selectedFields,
+          trusted: true,
           skipValue: this.skipValue,
           takeValue: this.takeValue,
           orderByValue: this.orderByValue,
@@ -2774,11 +2825,17 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     });
   }
 
-  private buildSelectQuery(computed?: Record<string, SqlExpression<unknown>>): SqlFragment {
+  private buildSelectQuery(
+    computed?: Record<string, SqlExpression<unknown>>,
+    where?: SqlFragment
+  ): SqlFragment {
+    const whereFragment =
+      where ?? buildWhereInputs(this.sql, this.selectWhereInputs(), this.nameOptions());
+
     return this.sql`
             SELECT ${this.distinctFragment()}${this.buildSelection(computed)}
             FROM ${this.sql(this.tableName)}
-            ${buildWhereInputs(this.sql, this.selectWhereInputs(), this.nameOptions())}
+            ${whereFragment}
             ${this.orderFragment()}
             ${createLimitFragment(this.sql, this.takeValue ?? this.defaultTake, this.skipValue)}
             ${this.lockFragment()}

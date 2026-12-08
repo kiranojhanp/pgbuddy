@@ -982,6 +982,13 @@ function getParentTableName(table: { getTableName(): string }): string {
   return candidate;
 }
 
+type ZodTableMetadata<R extends ZodRelations> = {
+  relations: R;
+  relationInfo: Map<string, NormalizedRelation>;
+  includes: readonly IncludeSpec[];
+  counts: readonly CountSpec[];
+};
+
 export class ZodTable<
   S extends ZodSchema,
   K extends SelectKeys<RowFromSchema<S>> = ["*"],
@@ -1003,11 +1010,22 @@ export class ZodTable<
     schema: S,
     relations?: R,
     includes?: readonly (keyof R | IncludeSpec)[],
-    counts?: readonly (string | CountSpec)[]
+    counts?: readonly (string | CountSpec)[],
+    /** @internal Pre-normalized metadata from a chain step. */
+    metadata?: ZodTableMetadata<R>
   ) {
-    const normalized = normalizeRelations<S, R>(relations, schema, table.getNameOptions());
     this.table = table;
     this.schema = schema;
+
+    if (metadata) {
+      this.relations = metadata.relations;
+      this.relationInfo = metadata.relationInfo;
+      this.includes = metadata.includes;
+      this.counts = metadata.counts;
+      return;
+    }
+
+    const normalized = normalizeRelations<S, R>(relations, schema, table.getNameOptions());
     this.relations = normalized.relations;
     this.relationInfo = normalized.info;
     this.includes = normalizeIncludes(includes as readonly unknown[] | undefined);
@@ -1022,7 +1040,13 @@ export class ZodTable<
       this.schema,
       this.relations,
       this.includes,
-      this.counts
+      this.counts,
+      {
+        relations: this.relations,
+        relationInfo: this.relationInfo,
+        includes: this.includes,
+        counts: this.counts,
+      }
     );
   }
 
@@ -1112,7 +1136,13 @@ export class ZodTable<
       this.schema,
       this.relations,
       includes,
-      this.counts
+      this.counts,
+      {
+        relations: this.relations,
+        relationInfo: this.relationInfo,
+        includes,
+        counts: this.counts,
+      }
     );
   }
 
@@ -1142,7 +1172,13 @@ export class ZodTable<
       this.schema,
       this.relations,
       this.includes,
-      counts
+      counts,
+      {
+        relations: this.relations,
+        relationInfo: this.relationInfo,
+        includes: this.includes,
+        counts,
+      }
     );
   }
 
@@ -1499,6 +1535,15 @@ export class ZodTable<
     stripKeys: readonly string[],
     aggregateSpecs: readonly AggregateSpec[] = []
   ): Promise<Array<Record<string, unknown>>> {
+    if (
+      this.includes.length === 0 &&
+      this.counts.length === 0 &&
+      aggregateSpecs.length === 0 &&
+      stripKeys.length === 0
+    ) {
+      return rows;
+    }
+
     const result = rows.map((row) => ({ ...row }));
     await this.loadRelations(result);
 

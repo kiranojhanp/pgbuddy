@@ -177,6 +177,17 @@ describe("Security hardening", () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]?.email).toBe("ada@example.com");
     });
+
+    test("mutating orderBy specs after building does not change the query", async () => {
+      const spec = [{ column: "email" as const, direction: "ASC" as const }];
+      const query = db.table("users", UserSchema).orderBy(spec);
+
+      spec[0] = { column: "email", direction: "DESC" };
+
+      const rows = await query.findMany();
+
+      expect(rows.map((row) => row.email)).toEqual(["ada@example.com", "grace@example.com"]);
+    });
   });
 
   test("maxSkip caps offsets at client and table level", async () => {
