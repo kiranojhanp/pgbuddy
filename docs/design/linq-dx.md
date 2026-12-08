@@ -1,0 +1,374 @@
+# PgBuddy LINQ-Style API: Implementation Plan (Revised)
+
+Status: revised · 9 December 2026
+
+## Changes from the previous draft
+
+This revision keeps every earlier decision and tightens the places where the first draft had gaps or conflicts.
+
+| Area | Change | Why |
+| --- | --- | --- |
+| Misuse guard | Track column references as well as predicates. Boolean auto-predicates on access are removed. | Auto-predicates conflicted with `u.active.eq(false)`, `.not()` and `.and()`, and relied on runtime boolean detection, which left adapter tables and wrapped Zod fields unguarded. |
+| LIKE escaping | Escape the backslash as well as `%` and `_`, and emit an explicit `ESCAPE` clause. | PostgreSQL treats the backslash as the default `LIKE` escape character, so an unescaped backslash in user input changes the pattern. |
+| `in` / `notIn` | List elements are typed non-null, and null elements throw at runtime. | `x NOT IN (1, NULL)` matches no rows, and `x IN (1, NULL)` never matches null rows. |
+| Scope rules | Predicates built outside any lambda are external and allowed. Free helpers created inside a lambda register with its scope. Predicates from another finished lambda throw. | Module-level filters must stay legal, and `eq(...) && u.age.gte(1)` must not be a hole. |
+| Reusable filters | Export the `RowProxy` and `Predicate` types, and document and test named filter functions. | This is LINQ's reusable-expression pattern. |
+| Dynamic lists | Variadic `and` / `or` with defined empty cases. | Arbitrary lists of conditions without `reduce`. |
+
+## Decision
+
+PgBuddy will use a **TypeScript-only, method-based LINQ layer**. There will be no runtime source parsing, no OXC/WASM dependency, and no new runtime dependency. The arrow function receives a typed row proxy, and predicates are built from methods on column objects.
+
+The canonical filter syntax becomes:
+
+```ts
+users.where((u) => u.status.eq("active").and(u.age.gte(18)));
+```
+
+Plain object equality remains for the simple case:
+
+```ts
+users.where({ status: "active" });
+```
+
+The existing predicate helpers (`eq`, `or`, `ilike`, and so on) remain as an escape hatch for unusual trees and for dynamic lists. The `{ field, operator, value }` array form stays for compatibility but leaves the main documentation path.
+
+## Locked semantics
+
+- `eq(null)` compiles to `IS NULL`. `ne(null)` compiles to `IS NOT NULL`. `isNull()` / `isNotNull()` are the recommended spellings.
+- `in([])` compiles to a false condition, and `notIn([])` compiles to a true condition.
+- `in` / `notIn` reject null elements. The element type excludes null, and a null that slips through at runtime throws a `QueryError` that points to `.or(u.x.isNull())` (or `.and(u.x.isNotNull())` for `notIn`).
+- `contains`, `startsWith` and `endsWith` escape `%`, `_` and the backslash itself, and the generated SQL carries an explicit `ESCAPE` clause so it does not depend on server defaults. `like` and `ilike` take the pattern as written.
+- `icontains` is added for case-insensitive substring search, with the same escaping.
+- `every` / `all` means "no row where the predicate is not true" and compiles with `IS NOT TRUE`, so `NULL` fails.
+- `.and()` / `.or()` evaluate left to right. Mixed logic should be explicit: `a.and(b.or(c))`.
+- The exported `and(...)` and `or(...)` helpers are variadic. `and()` with no operands is the constant true and `or()` with no operands is the constant false, using the same constant node as empty `in` / `notIn`.
+- `columnMap` applies automatically because predicates ultimately use the existing field-name lowering path.
+- Zod tables are the primary target. Adapter tables get the same predicate surface where possible. The only Zod-only piece is returning a bare boolean column from a lambda as a predicate. Adapter tables use `.eq(true)`, and are still fully covered by the misuse guard.
+- No source parsing. No `Function.prototype.toString()` tricks. No build step.
+
+## Phase 1: Predicate lambdas
+
+This is the next deliverable.
+
+### Public API
+
+```ts
+const rows = await users
+  .where((u) => u.status.eq("active").and(u.age.gte(18)))
+  .findMany();
+```
+
+```ts
+users.where((u) => u.active); // active = true
+users.where((u) => u.active.eq(true));
+users.where((u) => u.active.eq(false));
+users.where((u) => u.active.not());
+users.where((u) => u.deleted_at.isNull());
+users.where((u) => u.name.contains("ada").or(u.email.startsWith("ada@")));
+users.where((u) => u.name.icontains("ADA"));
+users.where((u) => u.status.eq("banned").not());
+users.where((u) => u.id.in(ids));
+users.where((u) => u.created_at.between(from, to));
+```
+
+Repeated `where()` calls still combine with `AND`.
+
+#### Reusable named filters
+
+`RowProxy<T>` and `Predicate<T>` are exported, so a filter can be written once and used anywhere, like a reusable expression in LINQ:
+
+```ts
+const isAdult = (u: RowProxy<User>) => u.age.gte(18);
+
+users.where(isAdult);
+users.where((u) => isAdult(u).and(u.active));
+```
+
+Both calls run inside a single lambda scope, so the guard is satisfied.
+
+#### Dynamic lists
+
+Use the variadic helpers:
+
+```ts
+import { or } from "pgbuddy";
+
+users.where((u) => or(...terms.map((t) => u.name.icontains(t))));
+```
+
+An empty `terms` list gives `or()`, which is the constant false and returns no rows. `and()` with an empty list is the constant true and returns all rows. The docs state this explicitly.
+
+### Column method matrix
+
+| Column type | Methods |
+| --- | --- |
+| Any | `eq`, `ne`, `in`, `notIn` |
+| Nullable | `isNull`, `isNotNull` |
+| Number, bigint, Date | `gt`, `gte`, `lt`, `lte`, `between`, `notBetween` |
+| String | `like`, `ilike`, `contains`, `icontains`, `startsWith`, `endsWith` plus ordered methods |
+| Boolean | usable directly as a predicate (non-nullable, Zod only), plus `eq` and the common methods |
+| Array | `arrayContains`, `arrayContainedBy`, `arrayOverlaps` |
+| JSONB | `jsonContains`, `jsonHasKey`, `jsonHasAnyKey`, `jsonHasAllKeys` |
+| Any predicate | `and`, `or`, `not` |
+
+### Type model
+
+```ts
+type RowProxy<T> = {
+  [K in keyof T]-?: ColumnFor<NonNullable<T[K]>, null extends T[K] ? true : false>;
+};
+
+type ColumnFor<V, IsNullable extends boolean> =
+  V extends Date ? OrderedColumn<Date, IsNullable> :
+  V extends string ? TextColumn<IsNullable> :
+  V extends number | bigint ? OrderedColumn<V, IsNullable> :
+  [V] extends [boolean]
+    ? IsNullable extends true
+      ? Column<boolean, true>
+      : BoolColumn
+    : V extends readonly (infer E)[]
+      ? Column<V, IsNullable> & ArrayColumn<E>
+      : V extends Record<string, unknown>
+        ? Column<V, IsNullable> & JsonColumn
+        : Column<V, IsNullable>;
+```
+
+`V` is always the non-null value type, so list arguments cannot contain null. `eq` and `ne` accept null only when the column is nullable. (The `T` parameter on `Predicate` is omitted below for brevity.)
+
+```ts
+interface Column<V, N extends boolean = false> {
+  eq(value: N extends true ? V | null : V): Predicate;
+  ne(value: N extends true ? V | null : V): Predicate;
+  in(values: readonly V[]): Predicate;
+  notIn(values: readonly V[]): Predicate;
+}
+```
+
+`BoolColumn` is a `Column<boolean>` that is also a `Predicate`. Nullable booleans are not directly predicates; they require `.eq(true)`.
+
+`Predicate<T>` gains:
+
+```ts
+interface Predicate<T extends Row> {
+  readonly [PREDICATE]: PredicateNode<T>;
+  and(other: Predicate<T>): Predicate<T>;
+  or(other: Predicate<T>): Predicate<T>;
+  not(): Predicate<T>;
+}
+```
+
+### Runtime design
+
+- `src/linq/columns.ts` creates immutable column descriptors from a field descriptor and caches them. Each property access gets a fresh lightweight handle that wraps the cached descriptor, so that every access can be tracked individually.
+- `src/linq/row-proxy.ts` returns a Proxy with string keys validated against the schema shape. Symbol keys, `then` and `toJSON` return `undefined`. Unknown string keys throw. Every string-key access creates a handle and registers it as a pending reference in the active scope.
+- `src/linq/predicate-scope.ts` owns a `WeakMap` over both predicates and column handles, holding `{ scope, consumed }` for each. The exact rules are in the next section.
+- Boolean columns do not register an automatic `= true` predicate on access. A bare boolean handle is converted to `col = true` only at the two places where it is legitimately used as a predicate: as the operand of `.and` / `.or` / `.not` or a helper, or as the value returned from the lambda.
+- `where` accepts a function or the existing `WhereInput`. A function branch evaluates the lambda inside a scope and passes the resulting predicate to `Table.where`.
+- `src/predicates.ts` adds a constant node for empty `in` / `notIn` and empty `and()` / `or()`, allows null for `eq` / `ne`, rejects null list elements, makes `and` / `or` variadic, adds `LIKE` escaping (backslash, `%`, `_`) with an explicit `ESCAPE` clause, and attaches the fluent methods to every predicate.
+- `src/utils/sql-builder.ts` renders the new constant node, the `ESCAPE` clause and the existing null node.
+- `src/zod-table.ts` and `src/adapter.ts` add the function overloads. `ZodProjectedQuery` delegates. Join and group query types are later phases.
+
+### The misuse guard
+
+JavaScript will accept `&&`, `||` and `!` on objects without complaint, and `u.age.gte(18) && u.active` silently keeps only the right-hand side. The guard makes these mistakes throw on the line that built the query.
+
+1. A lambda opens a scope. Each property access on the row proxy registers a pending reference. Each predicate created while the scope is active, whether by a column method or by a free helper such as `eq(...)`, registers as unconsumed.
+2. Calling any method on a handle consumes it. Passing a handle as an argument to a column method (column-to-column comparison in Phase 4) also consumes it. `.and`, `.or`, `.not` and the `and` / `or` / `not` helpers consume their operands.
+3. A bare boolean handle used as a predicate operand, or returned from the lambda, is converted to `col = true`. This is allowed only when the field is known to be a non-nullable boolean. Otherwise it throws with a message pointing to `.eq(true)`.
+4. When the lambda returns, exactly one unconsumed item may remain, and it must be the returned value (a predicate, or a bare boolean handle).
+5. These all throw immediately: a non-predicate return, an async or Promise return, an orphaned predicate, an orphaned column reference (including a stray `u.age;`), and an operand from another finished lambda scope.
+6. Predicates created outside any lambda, such as a module-level `const adult = gte("age", 18)`, are external. They are legal operands and are never reported as orphans.
+7. Reusing a predicate more than once inside the same scope is legal. Only unconsumed items throw.
+
+How this covers the known mistakes:
+
+- `u.age.gte(18) && u.active`: the `gte` predicate is orphaned, so it throws.
+- `u.active && u.age.gte(18)`: the `u.active` reference is never consumed, so it throws.
+- `u.active || u.age.gte(18)`: the `gte` predicate is orphaned, so it throws.
+- `!u.active`: the lambda returns a non-predicate, so it throws.
+- `eq("a", 1) && u.age.gte(1)`: the free helper registered with the scope, so it throws.
+- `u.active.eq(false)`, `u.active.not()` and `u.active.and(...)` are fine, because each consumes the reference.
+
+Because the guard tracks references rather than relying on knowing a column is boolean, it works for adapter tables and for Zod fields wrapped in `.default()`, `.pipe()` or `.transform()`.
+
+### Files
+
+New:
+
+- `src/linq/types.ts`
+- `src/linq/columns.ts`
+- `src/linq/row-proxy.ts`
+- `src/linq/predicate-scope.ts`
+- `src/linq/index.ts`
+
+Modified:
+
+- `src/predicates.ts`
+- `src/utils/sql-builder.ts`
+- `src/zod-table.ts`
+- `src/adapter.ts`
+- `src/index.ts` (export `RowProxy` and `Predicate`)
+- `src/types.ts` if shared aliases are needed
+
+Tests:
+
+- `tests/unit/linq-columns.test.ts`
+- `tests/integration/linq-where.test.ts`
+- `tests/types/linq-where.types.ts`
+
+### Test matrix
+
+#### Unit and SQL snapshots
+
+- Every column method lowers to the expected SQL and parameters.
+- `eq(null)`, `ne(null)`, `in([])`, `notIn([])`.
+- `in` and `notIn` with a null element throw a `QueryError`.
+- `contains`, `startsWith` and `endsWith` escape `%`, `_` and the backslash. Test inputs `50%`, `a_b` and a string containing a literal backslash, and assert the explicit `ESCAPE` clause. `icontains` uses `ILIKE`.
+- `.and`, `.or`, `.not`, nested composition, and left-to-right precedence.
+- Variadic `and(...)` and `or(...)`, including the zero-operand cases.
+- `columnMap` is applied for every method.
+
+#### Integration with PGlite
+
+- Equality, comparison, dates, text, nulls, sets, arrays and JSONB.
+- Boolean column used directly, and with `.eq(false)`, `.ne(true)`, `.not()` and `.and(...)`.
+- Repeated `where()` calls still AND.
+- A dynamic `or(...terms.map(...))` list, including the empty list.
+- Reusable filter function `(u: RowProxy<User>) => ...` used both as `where(isAdult)` and inside a larger lambda.
+- A module-level predicate built with free helpers works inside a lambda.
+- Unknown column throws a `QueryError`.
+
+#### Guard tests
+
+- `u.age.gte(18) && u.active` throws.
+- `u.active && u.age.gte(18)` throws.
+- `u.active || u.age.gte(18)` throws.
+- `!u.active` throws.
+- A stray `u.age;` reference throws.
+- Unused predicate throws.
+- Async callback throws.
+- `eq(...)` created inside the lambda and combined with `&&` throws.
+- Boolean on an adapter table, and a Zod boolean wrapped in `.default()`, `.pipe()` or `.transform()`: `u.flag && x` still throws.
+- Reused predicate in two branches of the same lambda still works.
+- A predicate saved from one finished lambda and used in another throws, with a message that suggests a reusable function.
+- Nested scopes: `u.posts.some(...)` (Phase 3) has its own scope, and its result is consumed by the outer scope.
+
+#### Type tests
+
+- Correct inference for each column type.
+- Wrong operator rejects at compile time: `u.name.gt(5)`, `u.age.contains("x")`, and `isNull()` on a non-nullable column.
+- Unknown column rejects.
+- `eq(null)` only on nullable columns.
+- `in(["a", null])` rejects.
+- Boolean direct predicate only on non-nullable booleans.
+- Adapter-table booleans are not assignable to `Predicate`.
+- A function typed `(u: RowProxy<User>) => Predicate<User>` is accepted by `where`.
+- Object equality form still compiles.
+
+### Acceptance criteria
+
+- A filter with no imports and no column-name strings reads naturally.
+- A wrong column or wrong operator fails at compile time.
+- A predicate misuse fails at the line that built the query, for Zod and adapter tables alike.
+- `columnMap` works without extra user work.
+- User-supplied search text cannot act as a `LIKE` wildcard or escape character.
+- `bun test`, `bun run test:types`, `bun run build` and `bun run lint` pass.
+- No new runtime dependencies.
+
+## Phase 2: Selector pipeline
+
+- `orderBy((u) => u.name)`
+- `orderByDescending((u) => u.created_at)`
+- `thenBy((u) => u.id)`
+- `thenByDescending((u) => u.id)`
+- `select((u) => ({ id: u.id, email: u.email, signedUp: u.created_at }))`
+
+Selector lambdas run in the same scope machinery. The returned column reference (or an object whose values are column references) is consumed by the return. Any other pending reference or predicate throws, so a stray `u.name;` is caught here too.
+
+The first selector implementation can support simple aliases through the existing projection builder. Renamed aliases need a small projection AST so `signedUp: u.created_at` becomes `"created_at" AS "signedUp"`.
+
+Add `any(predicate?)` as a convenience for `.where(predicate).exists()`.
+
+Keep `select(["id", "email"])` as the validated shorthand.
+
+## Phase 3: Relations and quantifiers
+
+```ts
+users.where((u) => u.posts.some((p) => p.published));
+users.where((u) => u.posts.none((p) => p.flagged));
+users.where((u) => u.posts.every((p) => p.published));
+```
+
+Lower `some`, `none` and `every` onto the existing relation `EXISTS` machinery. `every` must use `IS NOT TRUE`, not `NOT (predicate)`, so nullable predicates fail as documented.
+
+The inner lambda opens its own scope and receives a row proxy typed from the relation's schema. The predicate it returns becomes an operand consumed by the outer scope. Predicates from the inner scope must not leak into the outer one, and the reverse.
+
+Add the terminal `all(predicate)` with the same null rule.
+
+## Phase 4: Joins
+
+```ts
+users.innerJoin("posts", PostSchema, (u, p) => u.id.eq(p.user_id));
+```
+
+This requires the AST extension identified in the design review:
+
+- qualified column references,
+- comparisons between two column references (a handle passed as an argument counts as consumed),
+- alias-aware proxy columns.
+
+Keep the raw join-condition form as the escape hatch. A join alias must not collide with a declared relation name.
+
+## Phase 5: Grouping and aggregates
+
+```ts
+orders
+  .groupBy((o) => o.status)
+  .having((g) => g.sum((o) => o.total).gt(1000))
+  .select((g) => ({
+    status: g.key,
+    orders: g.count(),
+    revenue: g.sum((o) => o.total),
+  }));
+```
+
+This is the highest-risk type-system phase and comes last. Before implementing it, lock the aggregate value policy:
+
+- `count` returns `number` with an explicit cast.
+- Integer `sum` / `avg` return `number` with a documented cast.
+- `numeric` / `decimal` return `string` unless PgBuddy introduces a decimal type.
+- Do not silently type aggregate values as `number` when PostgreSQL returns strings.
+
+## Phase 6: Docs and deprecations
+
+- Lead the README with the lambda form.
+- Keep object equality as the simple serializable form.
+- Move `{ field, operator, value }` arrays and free predicate helpers to an "advanced" section, noting that variadic `and` / `or` are the way to build dynamic lists.
+- Document reusable filters with `RowProxy<T>`.
+- Document the guard, null and empty semantics, `LIKE` escaping, precedence, and `columnMap`.
+- Add a migration table from the 2.x forms.
+
+## Risks
+
+- **Type-checking cost.** Measure `bun run test:types` on a wide schema before expanding the type model. The `IsNullable` parameter adds a conditional per column, so include it in the measurement.
+- **Proxy edge cases.** Handle symbols, `then`, `toJSON`, inspection hooks, inherited keys and descriptor caching explicitly. Allocating a handle per access is cheap, but benchmark it on a query with many columns.
+- **Guard false positives.** Reusing a predicate in two branches of one lambda, and using module-level external predicates, must stay legal. Only unconsumed items and other-scope operands should throw.
+- **Zod unwrapping.** Deciding whether a field is a non-nullable boolean at runtime must see through `.default()`, `.optional()`, `.nullable()`, `.pipe()`, effects and brands. When in doubt it must refuse the bare-boolean shortcut and point to `.eq(true)`, rather than guess.
+- **Adapter tables.** Adapters cannot reliably report boolean or nullable metadata. They get the full guard, but not the bare-boolean predicate. Document `.eq(true)` as their path.
+- **Projection aliases.** `select` with renamed keys needs its own projection path. Do not force it through the current column-list `select`.
+- **Aggregate types.** Defer until Phase 5 and decide the policy before coding.
+
+## Recommended next action
+
+Implement Phase 1 only:
+
+1. Add the scope tracking for predicates and column references, and the fluent predicate methods.
+2. Add the row proxy with a handle per access, and the column methods.
+3. Add the `where(fn)` overload to `ZodTable` and `ValidatedTable`.
+4. Add null, empty-set, `in` null rejection, `LIKE` escaping and `icontains` semantics, plus variadic `and` / `or`.
+5. Export `RowProxy` and `Predicate`.
+6. Add the unit, integration, guard and type tests listed above.
+7. Update the README examples after the tests pass.
+
+Do not start selectors, joins or grouping until Phase 1 is green.
