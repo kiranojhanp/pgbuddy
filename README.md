@@ -423,6 +423,7 @@ try {
 | Add soft deletes | [Soft deletes recipe](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/recipes/soft-deletes.md) |
 | Scope tenants or use RLS | [Tenant scoping recipe](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/recipes/tenant-scoping.md) |
 | See the full API in one file | [Ecommerce kitchen sink](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/kitchen-sink.md) |
+| Compare PgBuddy with postgres.js, Drizzle, and Kysely | [Benchmarks](https://github.com/kiranojhanp/pgbuddy/blob/master/bench/README.md) |
 | Check what is intentionally out of scope | [Roadmap](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/roadmap.md) |
 
 The canonical AI index is [llms.txt](https://github.com/kiranojhanp/pgbuddy/blob/master/llms.txt).

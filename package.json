@@ -37,6 +37,7 @@
     "test:coverage": "bun test --coverage",
     "test:types": "tsc -p tsconfig.types.json --noEmit",
     "example:kitchen-sink": "bun run examples/ecommerce-kitchen-sink.ts",
+    "bench": "bun run bench/compare-query.ts",
     "banner": "bash scripts/generate-banner.sh"
   },
   "publishConfig": {
@@ -67,7 +68,11 @@
     "@electric-sql/pglite-socket": "^0.0.20",
     "@types/bun": "latest",
     "@types/node": "^22.10.5",
+    "drizzle-orm": "^0.45.4",
+    "kysely": "^0.29.9",
+    "kysely-postgres-js": "^5.1.0",
     "postgres": "^4.1.1",
+    "tinybench": "^6.2.5",
     "tsup": "^9.0.0",
     "typescript": "^5.7.2",
     "valibot": "^1.5.0",
