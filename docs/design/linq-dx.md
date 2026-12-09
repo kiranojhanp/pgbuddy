@@ -16,7 +16,7 @@ handoff summary; the canonical syntax below is what shipped.
 | 5 | Direction on the column | Done | `.asc()`, `.desc()`, `.nullsFirst()`, `.nullsLast()`; `orderBy` accepts arrays. Old method names remain compatibility aliases. |
 | 6 | Define aggregates once | Done | `select(...).having(...).orderBy(...)` is the canonical form. The pre-select form is deprecated. The builder inlines aggregate expressions into `HAVING`, and `g.key` was kept. |
 | 7 | Optional filter helper | Done | `whereIf(value, (row, v) => predicate)` skips only `undefined`; `0` and `""` apply. |
-| 8 | One canonical form | Partial | Clause order is documented separately for grouped and ungrouped queries below. ESLint preset and codemod are not shipped yet. |
+| 8 | One canonical form | Partial | Clause order is documented separately for grouped and ungrouped queries. The ESLint preset ships with the README; the codemod does not. |
 
 ### Follow-up fixes in this pass
 
@@ -31,7 +31,9 @@ handoff summary; the canonical syntax below is what shipped.
 | `sumInt` guard | Float columns are rejected while the query is built, before any database call. Runtime tests assert no query was sent. |
 | Nullability | Grouped `sumInt()` is `bigint` for non-null columns and `bigint \| null` for nullable ones. Whole-table `sumInt` is always `bigint \| null`. |
 | Join scope guard | Join ON and joined `where` callbacks now use the same unused-operand scope guard as row predicates. |
-| Mixed call errors | Runtime throws and a TypeScript fixture test cover `and()` / `or()` called with both row and join operands. |
+| Mixed call errors | Mixed operands now produce `MixedPredicateError<"group row predicates and join expressions separately">`, plus a runtime throw. The fixture test asserts the brand name. |
+| Whole-table aggregates | `aggregate((a) => ({ ... }))` is the canonical form. The old options-object form is deprecated. |
+| README + preset | The README now leads with a cheat sheet, migration table, and the ESLint preset. |
 
 ### Answers to the remaining review questions
 
@@ -64,14 +66,14 @@ handoff summary; the canonical syntax below is what shipped.
   'JoinAliasError<"Join alias collides with the base table name; call .as()
   for self-joins">'.
 - Adapter-table grouping is still missing.
-- The ESLint preset and codemod for deprecated forms are still missing.
+- The codemod for deprecated forms is still missing; the ESLint preset ships.
 - `bigint` does not survive `JSON.stringify`; this is documented.
 
 ### Verification
 
 - `bun run lint` — passes
 - `bun run test:types` — passes
-- `bun test` — 311 pass, 0 fail
+- `bun test` — 313 pass, 0 fail
 - `bun run build` — passes
 
 ### Files touched
@@ -256,6 +258,24 @@ Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `sumInt`, `avg`, `min`,
 
 `bigint` does not survive `JSON.stringify`; convert explicitly when serializing.
 
+### Whole-table aggregates
+
+Use the same projection shape as grouped queries:
+
+```ts
+const stats = await users.aggregate((a) => ({
+  count: a.count(),
+  totalAge: a.sumInt((u) => u.age),
+  averageAge: a.avg((u) => u.age),
+}));
+// count: number
+// totalAge: bigint | null
+// averageAge: string | null
+```
+
+All column aggregates are nullable over zero rows; counts are not. The old
+`aggregate({ count: true, sumInt: [...] })` options-object form is deprecated.
+
 ### Deprecated builder forms
 
 These still work but are marked deprecated:
@@ -264,6 +284,7 @@ These still work but are marked deprecated:
 - `orderBy(SortSpec[])`
 - `select(field[])`
 - `groupBy(columns[])`
+- `aggregate(optionsObject)`
 - `whereRelated` / `whereMissing` / `whereEvery`
 - string/schema join overloads
 - relation `some` / `every`
@@ -302,8 +323,8 @@ so generated `sumInt()` support matches the runtime schema check.
 ### Known gaps
 
 - Adapter-table grouping is not implemented yet.
-- The README and guides have not been fully migrated to LINQ syntax.
-- The ESLint preset and codemod for deprecated forms are not shipped yet.
+- Advanced guides still contain some builder-era examples.
+- A codemod for deprecated forms is not shipped; the ESLint preset is.
 - Chained self-joins are guarded at runtime; the type-level guard currently covers the first join.
 
 ### Resolved review decisions
@@ -782,7 +803,8 @@ Locked and implemented:
 | `min` / `max` | same as column | column type | nullable only when the column is |
 
 Grouped aggregates are nullable only when the source column is nullable; groups
-are never empty. Whole-table aggregates without `groupBy` are always nullable.
+are never empty. Whole-table aggregates use `aggregate((a) => ({ ... }))` and are
+always nullable except counts.
 
 This phase is implemented. `sum()` returns `string`; `sumInt()` returns `bigint`
 and rejects non-integer schemas while building the query. Grouped nullability
@@ -832,6 +854,8 @@ Done:
 - Mixed row/join `and()` / `or()` runtime guard
 - Pre-select grouped `having()` / `orderBy()` marked deprecated
 - Adapter-table support for where, orderBy, select, any, and all
+- README cheat sheet and 2.x migration table
+- ESLint preset for deprecated builder forms
 - Builder-form deprecations for where, orderBy, select, and relation filters
 - Monomorphic runtime handles, cached proxies, trusted predicate validation
 - Benchmark comparison against builders, Kysely, Drizzle, and raw postgres.js
@@ -839,16 +863,16 @@ Done:
 Still to land:
 
 - Adapter-table grouping support
-- Full README migration to LINQ syntax
-- README rewrite for every advanced guide
-- ESLint preset and codemod for deprecated forms
+- Advanced guide migration to LINQ syntax
+- Codemod for deprecated forms
 - Removal of deprecated builder overloads in the next major
 
 ## Recommended next action
 
-The syntax review is applied and the implementation is green. Next:
+The README and ESLint preset are in place. Next:
 
-1. Migrate the README and advanced guides to the canonical syntax above (Phase 6).
+1. Migrate the remaining advanced guides to the canonical syntax.
 2. Add adapter-table grouping.
-3. Ship the ESLint preset and codemod for deprecated forms.
-4. Remove deprecated builder overloads in the next major.
+3. Ship the codemod for deprecated forms.
+4. Specify `describeColumns` for the server-table extension.
+5. Remove deprecated builder overloads in the next major.

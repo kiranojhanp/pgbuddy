@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kiranojhanp/pgbuddy/blob/master/LICENSE)
 [![postgres.js v4](https://img.shields.io/badge/postgres.js-%5E4.0.0-336791?logo=postgresql&logoColor=white)](https://github.com/porsager/postgres)
 
-[Quick start](#quick-start) · [Why PgBuddy](#why-pgbuddy) · [API at a glance](#api-at-a-glance) · [Documentation](#documentation) · [AI agents](#ai-agents)
+[Cheat sheet](#cheat-sheet) · [Quick start](#quick-start) · [Why PgBuddy](#why-pgbuddy) · [API at a glance](#api-at-a-glance) · [Documentation](#documentation) · [AI agents](#ai-agents)
 
 </div>
 
@@ -28,7 +28,7 @@ const users = db.table("users", UserSchema);
 
 const { rows, total } = await users
   .where((u) => u.status.eq("active"))
-  .orderByDescending((u) => u.created_at)
+  .orderBy((u) => u.created_at.desc())
   .skip(0)
   .take(25)
   .findManyAndCount();
@@ -37,7 +37,7 @@ const { rows, total } = await users
 `rows` is typed from the schema. `total` is the filtered count from the same round trip. No code generation, no decorators, no separate runtime process.
 
 > [!NOTE]
-> **LINQ-first API.** Filters, sorting, projection, boolean quantifiers, and relation quantifiers use typed callback syntax. Builder-style `where`, `orderBy`, `select`, and relation-filter forms are deprecated. Joins and grouped aggregates keep their existing forms until their callback syntax lands.
+> **LINQ-first API.** Filters, sorting, projection, joins, grouping, and aggregates use typed callback syntax. Builder-style `where`, `orderBy`, `select`, `groupBy`, aggregate-option, and relation-filter forms are deprecated.
 >
 > **Scope: 2.x.** PgBuddy is intentionally narrow. It covers common single-table work, read-only relations, chained joins, grouped aggregates, and execution helpers. Everything outside that surface stays available through `db.sql`.
 
@@ -56,6 +56,84 @@ npm install pgbuddy postgres zod
 # or
 bun add pgbuddy postgres zod
 ```
+
+## Cheat sheet
+
+`u` is a source row, `g` is a group proxy, and `r` is a projected result. The
+parameter name tells you which row shape a callback receives.
+
+```ts
+// Filter
+users.where((u) => u.status.eq("active").and(u.age.gte(18)));
+
+// Optional filter: skips only undefined
+users.whereIf(search, (u, value) => u.name.icontains(value));
+
+// Sort source rows before projecting
+users.orderBy((u) => [u.status, u.created_at.desc()]);
+
+// Project
+users.select((u) => ({ id: u.id, email: u.email }));
+
+// Relation quantifiers
+users.where((u) => u.posts.any((p) => p.published.isTrue()));
+
+// Join
+users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
+
+// Group, then filter and order projected names
+orders
+  .groupBy((o) => o.status)
+  .select((g) => ({ status: g.key, count: g.count() }))
+  .having((r) => r.count.gt(1))
+  .orderBy((r) => r.count.desc());
+
+// Whole-table aggregate
+users.aggregate((a) => ({ count: a.count(), total: a.sumInt((u) => u.age) }));
+```
+
+Clause order:
+
+```text
+ungrouped: join -> where -> orderBy -> select -> terminal
+grouped:   join -> where -> groupBy -> select -> having -> orderBy -> terminal
+```
+
+Four rules that surprise people:
+
+1. `all(...)` is true on zero related rows.
+2. `whereIf()` skips only `undefined`; `0` and `""` still apply.
+3. Mixed `.and()` / `.or()` chains throw. Group explicitly with `or(a.and(b), c)`.
+4. Boolean columns are never bare predicates. Use `.isTrue()` / `.isFalse()`.
+
+### Migrating from 2.x
+
+| 2.x form | Canonical form |
+| --- | --- |
+| `where({ status: "active" })` | `where((u) => u.status.eq("active"))` |
+| `where([{ field: "age", operator: ">", value: 18 }])` | `where((u) => u.age.gt(18))` or `or(...)` / `and(...)` |
+| `orderByDescending((u) => u.created_at)` | `orderBy((u) => u.created_at.desc())` |
+| `orderBy([{ column: "status", direction: "ASC" }])` | `orderBy((u) => u.status)` |
+| `select(["id", "email"])` | `select((u) => ({ id: u.id, email: u.email }))` |
+| `whereRelated("posts", ...)` | `where((u) => u.posts.any((p) => ...))` |
+| `whereMissing("posts")` | `where((u) => u.posts.none())` |
+| `whereEvery("posts", ...)` | `where((u) => u.posts.all((p) => ...))` |
+| `innerJoin("posts", PostSchema, on)` | `innerJoin(posts, ({ users, posts }) => ...)` |
+| `groupBy(["status"], { count: ... })` | `groupBy((o) => o.status).select((g) => ...)` |
+| `aggregate({ count: true, sumInt: [...] })` | `aggregate((a) => ({ count: a.count(), total: a.sumInt(...) }))` |
+
+### Enforce the canonical form
+
+Ship the preset with ESLint:
+
+```json
+{
+  "extends": ["pgbuddy/eslint"]
+}
+```
+
+It warns on deprecated builder forms, relation-filter aliases, `andJoin`/`orJoin`,
+and string/schema joins.
 
 ## Quick start
 
@@ -90,7 +168,7 @@ const found = await users.where((u) => u.email.eq("ada@example.com")).findFirst(
 // Project with LINQ-style selectors.
 const summary = await users
   .where((u) => u.status.eq("active"))
-  .orderByDescending((u) => u.created_at)
+  .orderBy((u) => u.created_at.desc())
   .select((u) => ({ id: u.id, email: u.email, createdAt: u.created_at }))
   .take(25)
   .findMany();
@@ -98,7 +176,7 @@ const summary = await users
 // Page and count — one postgres.js batch, one round trip.
 const { rows, total } = await users
   .where((u) => u.status.eq("active"))
-  .orderByDescending((u) => u.created_at)
+  .orderBy((u) => u.created_at.desc())
   .skip(0)
   .take(25)
   .findManyAndCount();
@@ -148,13 +226,14 @@ Built-in adapters: `zodValidator` (default), `pgbuddy/adapters/valibot`, and `pg
 | Filter rows | `users.where((u) => u.status.eq("active")).findMany()` |
 | Compose a predicate | `users.where((u) => u.status.eq("active").or(u.status.eq("invited")))` |
 | Search text | `users.where((u) => u.name.icontains("ada")).findMany()` |
-| Sort | `.orderByDescending((u) => u.created_at)` |
-| Page and count | `.orderByDescending((u) => u.created_at).skip(0).take(25).findManyAndCount()` |
+| Sort | `.orderBy((u) => [u.status, u.created_at.desc()])` |
+| Page and count | `.orderBy((u) => u.created_at.desc()).skip(0).take(25).findManyAndCount()` |
 | Keyset page | `.orderBy((u) => u.id).take(25).findManyInfinite()` |
 | Pick columns | `users.select((u) => ({ id: u.id, email: u.email })).findMany()` |
 | Load relations | `users.include("posts").withCount("posts").findMany()` |
-| Join one table | ``users.innerJoin("posts", PostSchema, sql`...`).findMany()`` |
-| Group and aggregate | ``users.groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) }).findMany()`` |
+| Join one table | `users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id)).findMany()` |
+| Group and aggregate | `orders.groupBy((o) => o.status).select((g) => ({ status: g.key, count: g.count() })).findMany()` |
+| Whole-table aggregate | `users.aggregate((a) => ({ count: a.count(), total: a.sumInt((u) => u.age) }))` |
 | Insert many | `users.createMany(records, { skipDuplicates: true })` |
 | Upsert | `users.upsert({ where: { email }, create, update })` |
 | Update | `users.where((u) => u.id.eq(id)).update({ name })` |
@@ -170,18 +249,16 @@ Built-in adapters: `zodValidator` (default), `pgbuddy/adapters/valibot`, and `pg
 Object conditions are equality checks. Operator objects and composable predicates cover the rest.
 
 ```ts
-import { eq, ilike, or } from "pgbuddy";
+import { or } from "pgbuddy";
 
 const rows = await users
-  .where([
-    { field: "status", operator: "=", value: "active" },
-    { field: "created_at", operator: ">=", value: new Date("2026-01-01") },
-  ])
-  .where(or(ilike("name", "%ada%"), eq("email", "ada@example.com")))
+  .where((u) => u.status.eq("active"))
+  .where((u) => u.created_at.gte(new Date("2026-01-01")))
+  .where((u) => or(u.name.icontains("ada"), u.email.eq("ada@example.com")))
   .findMany();
 ```
 
-Repeated `.where()` calls combine with `AND`. Predicates include comparison, null, `IN`, `BETWEEN`, LIKE/ILIKE, JSONB, and array operators. Raw fragments are available as `whereRaw` and `orderByRaw` for trusted SQL.
+Repeated `.where()` calls combine with `AND`. Predicates include comparison, null, `IN`, `BETWEEN`, LIKE/ILIKE, JSONB, and array operators. `.and()` chains only `AND`; `.or()` chains only `OR`; group mixed logic with `or(a.and(b), c)`. Raw fragments remain available as `whereRaw` and `orderByRaw` for trusted SQL.
 
 ### Pagination
 
@@ -190,20 +267,20 @@ Offset pagination and keyset pagination are both first-class.
 ```ts
 // Offset page with a filtered total.
 const page = await users
-  .where({ status: "active" })
-  .orderBy([{ column: "created_at", direction: "DESC" }])
+  .where((u) => u.status.eq("active"))
+  .orderBy((u) => u.created_at.desc())
   .skip((pageNumber - 1) * pageSize)
   .take(pageSize)
   .findManyAndCount();
 
 // Keyset page for infinite scrolling.
 const first = await users
-  .orderBy([{ column: "id", direction: "DESC" }])
+  .orderBy((u) => u.id.desc())
   .take(pageSize)
   .findManyInfinite();
 
 const next = await users
-  .orderBy([{ column: "id", direction: "DESC" }])
+  .orderBy((u) => u.id.desc())
   .cursor(first.nextCursor!)
   .take(pageSize)
   .findManyInfinite();
@@ -218,14 +295,17 @@ const next = await users
 import { sqlExpr } from "pgbuddy";
 
 const rows = await users
-  .select(["id", "email"])
+  .select((u) => ({ id: u.id, email: u.email }))
+  .findMany();
+
+const withDomain = await users
   .selectExpr({
     domain: sqlExpr<string>(sql`split_part(email, '@', 2)`),
   })
   .findMany();
 ```
 
-`select` validates column names against the schema. `omit` removes columns from the full schema projection. `toSQL()` returns the SQL text and parameters without executing.
+`select` returns a flat projection whose keys come from the callback. `omit` removes columns from the full schema projection. `toSQL()` returns the SQL text and parameters without executing.
 
 ## Writes
 
@@ -235,12 +315,12 @@ All writes validate input with the table schema and return rows by default.
 const created = await users.create({ email, name, status: "invited" });
 
 const updated = await users
-  .where({ id })
+  .where((u) => u.id.eq(id))
   .update({ name: "Ada Byron" });
 
 // Return the number of affected rows instead of the rows themselves.
 const deletedCount = await users
-  .where({ status: "invited" })
+  .where((u) => u.status.eq("invited"))
   .delete({ returning: false });
 ```
 
@@ -292,7 +372,7 @@ const users = db.table("users", UserSchema, {
 const rows = await users
   .include("posts", (posts) =>
     posts
-      .where({ published: true })
+      .where(eq("published", true))
       .orderBy([{ column: "id", direction: "DESC" }])
       .take(5)
       .select(["id", "title"])
@@ -302,20 +382,39 @@ const rows = await users
 // Array<User & { posts: Post[]; posts_count: number }>
 ```
 
-Relation filters compose with the query: `whereRelated`, `whereMissing`, and `whereEvery` use `EXISTS`/`NOT EXISTS`. `orderByRelated` sorts parents by a correlated aggregate. Many-to-many relations use `through` instead of `foreignKey`.
+Relation refinements use the compact `RelationBuilder`; the main query surface uses
+the selector syntax above.
+
+Relation filters compose with the query:
+
+```ts
+users.where((u) => u.posts.any((p) => p.published.isTrue()));
+users.where((u) => u.posts.none((p) => p.flagged.isTrue()));
+users.where((u) => u.posts.all((p) => p.published.isTrue()));
+```
+
+`any`, `none`, and `all` lower to `EXISTS` / `NOT EXISTS`; `all` uses `IS NOT TRUE`, so NULL fails. `whereRelated`, `whereMissing`, and `whereEvery` remain deprecated aliases. `orderByRelated` sorts parents by a correlated aggregate. Many-to-many relations use `through` instead of `foreignKey`.
 
 ## Joins
 
-Joins are deliberately narrow: chain `innerJoin` or `leftJoin`, and each right-side row is nested under the join name.
+Join callbacks take one destructured scope. Table names are the default aliases; use `.as()` for self-joins and duplicate names.
 
 ```ts
 const rows = await users
-  .innerJoin("posts", PostSchema, sql`"posts"."user_id" = "users"."id"`)
+  .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .where(({ posts }) => posts.published.isTrue())
+  .orderBy(({ posts }) => posts.createdAt.desc())
   .findMany();
 // Array<User & { posts: Post }>
+
+const projected = await users
+  .leftJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .select(({ users, posts }) => ({ userId: users.id, title: posts.title }))
+  .findMany();
+// Array<{ userId: number; title: string | null }>
 ```
 
-Right-side columns come from the joined Zod schema. Use qualified column names with `whereRaw` or `orderByRaw` when both tables share a name. A general join tree is not supported; use `db.sql` for that.
+`innerJoin`, `leftJoin`, `rightJoin`, and `fullJoin` are supported. `findMany()` without `select` returns the nested shape; `select` returns a flat projection. Compound join conditions use `and(...)` / `or(...)`. Raw conditions use the standalone `joinSql` tag. A general join tree is not supported; use `db.sql` for that.
 
 ## Execution
 
@@ -323,8 +422,8 @@ Right-side columns come from the joined Zod schema. Use qualified column names w
 
 ```ts
 const [active, invitedCount] = await db.batch([
-  users.where({ status: "active" }).findMany(),
-  users.where({ status: "invited" }).count(),
+  users.where((u) => u.status.eq("active")).findMany(),
+  users.where((u) => u.status.eq("invited")).count(),
 ]);
 ```
 
@@ -364,17 +463,17 @@ Nested transactions use savepoints. Retries rerun the callback from the beginnin
 
 ```ts
 const findUser = users
-  .where({ id: db.param<number>("id") })
+  .where((u) => u.id.eq(db.param<number>("id")))
   .prepareParams<{ id: number }>();
 
 const ada = await findUser({ id: 1 });
 const grace = await findUser({ id: 2 });
 
-for await (const batch of users.where({ status: "active" }).stream(100)) {
+for await (const batch of users.where((u) => u.status.eq("active")).stream(100)) {
   // batch is an array of rows
 }
 
-const plan = await users.where({ status: "active" }).explain();
+const plan = await users.where((u) => u.status.eq("active")).explain();
 ```
 
 Prepared execution and streaming do not hydrate relation includes. Use `findMany()` when you need relations.
@@ -465,6 +564,7 @@ If an API isn't in the docs or the installed types, say so instead of guessing.
 - Define tables with `db.table("name", ZodObjectSchema)`. Use `.optional()` for DB defaults/generated ids and `.nullable()` for nullable columns.
 - Validate external input with Zod before any write. Never pass a raw request body to a write. Use `z.strictObject` to reject unknown keys.
 - `db.sql`, `whereRaw`, `orderByRaw`, `prepare`, and `batchSQL` are for trusted SQL only. Pass values as parameters, never interpolate user input.
+- Use the canonical LINQ syntax: one line per clause, `u`/`g`/`r` callback names, `select` before grouped `having`/`orderBy`, and `isTrue()`/`isFalse()` for booleans.
 - Use `findManyAndCount()` for page + total, `db.batch([...])` for independent queries, and `db.transaction()` for dependent steps.
 - Don't add CTEs, set operations, window functions, migrations, or relation write graphs to PgBuddy. Use raw SQL and tell me when you do.
 
