@@ -69,8 +69,10 @@ const users = db.table("users", UserSchema, {
 });
 
 const rows = await users
-  .include("orders", { where: { status: "paid" }, take: 2 })
-  .withCount("orders", (orders) => orders.where({ status: "paid" }))
+  .include("orders", (orders) =>
+    orders.where((o) => o.status.eq("paid")).take(2)
+  )
+  .withCount("orders", (orders) => orders.where((o) => o.status.eq("paid")))
   .findMany();
 ```
 

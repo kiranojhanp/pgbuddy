@@ -155,7 +155,7 @@ const byDomain = await users
     { domain: sqlExpr<string>(sql`split_part(email, '@', 2)`) },
     { count: sqlExpr<number>(sql`count(*)::int`) }
   )
-  .having({ count: { gt: 1 } })
+  .having(sql`count(*) > 1`)
   .findMany();
 ```
 

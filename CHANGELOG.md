@@ -104,7 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Read-only relations for `ZodTable`: declare `relations` and use
   `include(name)` on `find*` methods. Supports `relation: "one" | "many"`,
   composite keys, per-relation `where`/`orderBy`/`take`/`select` refinements,
-  `withCount`, and `whereRelated`/`whereMissing` (`EXISTS`/`NOT EXISTS`).
+  `withCount`, and relation `any`/`none` quantifiers (`EXISTS`/`NOT EXISTS`).
   Relation rows are fetched in batched queries and typed from the related Zod
   schema.
 - `defaultTake` for bounding `findMany`, `columns` for explicit plain-Table
@@ -125,25 +125,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `withCount` accepts a relation refinement (counts matching rows only), and
   relation table names respect `strictNames`/`allowSchema`.
 - `orderByRaw` now combines with `orderBy`; added `distinctOnExpr`, row-locking
-  (`for("update" | "share" | ...)`, `SKIP LOCKED`/`NOWAIT`), and `whereEvery`.
+  (`for("update" | "share" | ...)`, `SKIP LOCKED`/`NOWAIT`), and relation `all`.
 - Writes omit `undefined` values; `create` supports `onConflict: "nothing"`;
   bulk `onConflict` accepts arbitrary `SET` expressions; `RETURNING` supports
   computed fields on create/update/delete/upsert.
-- Added `groupBy(columns, aggregates)` with `having()`, typed grouped rows, and
-  `orderBy`/`take` composition.
-- `include` accepts a declarative `{ where, orderBy, take, select }` options
-  object in addition to the builder callback.
-- Added a runnable ecommerce kitchen-sink example covering the full public API.
+- Added grouped projections with `having()` and `orderBy`/`take` composition.
+- Added an ecommerce kitchen-sink reference covering the full public API.
 - Added narrow `innerJoin`/`leftJoin` with nested right-side rows and typed
   nullable results; schema-derived columns for ZodTable.
-- `createMany` accepts `computed` `RETURNING`; `whereEvery` is optional; relation
-  methods (`include`, `withCount`, `whereRelated`, `whereMissing`,
-  `whereEvery`) compose after `selectExpr`.
-- `ZodTable.select` and `ZodTable.orderBy` now validate their columns against
-  the Zod schema at runtime (`"*"` remains allowed for `select`), and
-  `orderBy` validates the sort direction eagerly.
-- `ZodTable.where` rejects non-plain-object conditions and `ZodTable.createMany`
-  rejects non-array input with a `QueryError` instead of throwing a `TypeError`.
+- `createMany` accepts `computed` `RETURNING`; relation `all` is optional; relation
+  methods (`include`, `withCount`, relation quantifiers) compose after
+  `selectExpr`.
+- `ZodTable.select` and `ZodTable.orderBy` validate selector output against the
+  Zod schema at runtime.
+- `ZodTable.createMany` rejects non-array input with a `QueryError` instead of
+  throwing a `TypeError`.
 
 ### Changed
 - The `postgres` peer dependency range is widened from `^3.4.5` to
@@ -155,9 +151,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   table and column names (`public.users`, `users.id`) are rejected unless
   `allowSchema: true` is set. This is a behaviour change for code relying on
   dotted names with default options.
-- `where`, `orderBy` and `select` snapshot their inputs, so mutating an array or
-  object after building a query no longer changes the generated SQL (this also
-  closes a `ZodTable` validation TOCTOU).
 - Repeated `.where()` calls now combine with `AND` instead of replacing the
   previous conditions, which makes conditional query building safe.
 - `create`, `createMany` and `update` reject `undefined` values with a
@@ -242,7 +235,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Chainable query builder (`findMany`, `findFirst`, `findUnique`, `count`, `create`, `createMany`, `update`, `delete`)
 - Full TypeScript type safety with compile-time column checking
 - SQL injection protection via `postgres.js` parameterized queries
-- `WhereCondition` support: `=`, `!=`, `>`, `<`, `>=`, `<=`, `LIKE`, `ILIKE`, `IN`, `IS NULL`, `IS NOT NULL`
+- Typed comparison and null filters: `=`, `!=`, `>`, `<`, `>=`, `<=`, `LIKE`, `ILIKE`, `IN`, `IS NULL`, `IS NOT NULL`
 - `LikePattern` helpers: `startsWith`, `endsWith`, `contains`, `exact`
 
 [2.0.0]: https://github.com/kiranojhanp/pgbuddy/compare/v1.0.3...v2.0.0

@@ -346,7 +346,7 @@ const users = db.table('users', UserSchema, {
   },
 });
 
-// Relation refinements use the compact RelationBuilder.
+// Relation refinements use the same LINQ selectors.
 const authors = await users
   .include('posts', (posts) => posts.where(eq('published', true)).take(3))
   .withCount('posts', (posts) => posts.where(eq('published', true)))

@@ -343,18 +343,17 @@ const users = db.table("users", UserSchema, {
 const rows = await users
   .include("posts", (posts) =>
     posts
-      .where(eq("published", true))
-      .orderBy([{ column: "id", direction: "DESC" }])
+      .where((p) => p.published.isTrue())
+      .orderBy((p) => p.id.desc())
       .take(5)
-      .select(["id", "title"])
+      .select((p) => ({ id: p.id, title: p.title }))
   )
   .withCount("posts")
   .findMany();
 // Array<User & { posts: Post[]; posts_count: number }>
 ```
 
-Relation refinements use the compact `RelationBuilder`; the main query surface uses
-the selector syntax above.
+Relation refinements use the same selector syntax as the main query surface.
 
 Relation filters compose with the query:
 
@@ -485,7 +484,7 @@ try {
 - **No relation writes.** `include` is read-only. Create, update, and delete one table at a time, or use a transaction with `db.sql` for relationship graphs.
 - **No CTEs, window functions, set operations, or arbitrary join trees.** These are SQL-shaped problems. Use `db.sql`.
 - **No plain TypeScript tables.** A runtime schema is required, because types alone cannot validate input.
-- **No adapter parity.** Valibot and Yup cover core CRUD, joins, aggregates, and adapter relations; Zod-only features include schema-derived projections and standard relations.
+- **No adapter parity.** Valibot and Yup cover core CRUD, computed projections, omit, and adapter relations; Zod-only features include schema-derived projections, joins, grouping, aggregates, and standard relations.
 - **No relation hydration in prepared or streamed execution.**
 - **PostgreSQL only.** PgBuddy wraps postgres.js; it does not target other databases or drivers.
 

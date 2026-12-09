@@ -22,8 +22,7 @@ const selected = await userTable
   .findMany();
 ```
 
-`select(["*"])` still expands to every schema column for compatibility, but the
-selector form is canonical.
+Without `select`, the full schema projection is returned.
 
 ## Filtering
 
