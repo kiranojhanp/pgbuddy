@@ -2,9 +2,9 @@
 
 Status: implemented through Phase 5 · 9 December 2026 · syntax review pending
 
-## Current implemented syntax — review this first
+## Current implemented syntax
 
-This is the API that exists in the code today. Use this section as the review surface; the phase notes below preserve the reasoning and history.
+This is the canonical syntax that exists in the code today. The review feedback below has been applied.
 
 ### Filters
 
@@ -13,90 +13,129 @@ users.where((u) => u.status.eq("active").and(u.age.gte(18)));
 users.where((u) => u.name.contains("ada").or(u.email.startsWith("ada@")));
 users.where((u) => u.deleted_at.isNull());
 users.where((u) => u.id.in(ids));
-users.where((u) => u.active.eq(true));
+users.where((u) => u.active.isTrue());
+users.where((u) => u.active.isFalse());
 ```
 
-Column methods: `eq`, `ne`, `in`, `notIn`, `isNull`, `isNotNull`, `gt`, `gte`, `lt`, `lte`, `between`, `notBetween`, `like`, `ilike`, `contains`, `icontains`, `startsWith`, `endsWith`, array operators, and JSONB operators.
+Column methods: `eq`, `ne`, `in`, `notIn`, `isNull`, `isNotNull`, `isTrue`, `isFalse`, `gt`, `gte`, `lt`, `lte`, `between`, `notBetween`, `like`, `ilike`, `contains`, `icontains`, `startsWith`, `endsWith`, array operators, and JSONB operators.
 
-Predicates compose with `.and()`, `.or()`, `.not()`, or the variadic `and()` / `or()` helpers.
+Predicates are same-direction chains:
 
-Boolean columns are not bare predicates. `u.active` is a column; use `.eq(true)`, `.not()`, `.and(...)`, or `.or(...)`.
+```ts
+a.and(b).and(c);        // ok
+a.or(b).or(c);          // ok
+or(a.and(b), c);        // explicit grouping
+a.and(b).or(c);         // type error and runtime throw
+```
 
-### Sorting and projection
+For readable multi-condition filters, repeat `where()`; repeated clauses already AND together:
 
 ```ts
 users
-  .orderBy((u) => u.status)
-  .thenByDescending((u) => u.created_at)
+  .where((u) => u.status.eq("active"))
+  .where((u) => u.age.gte(18))
+  .where((u) => or(u.name.icontains(q), u.email.icontains(q)));
+```
+
+Optional filters use `whereIf`. It skips only `undefined`, so `0` and `""` still apply, and the callback receives the narrowed value:
+
+```ts
+users
+  .whereIf(search, (u, value) => u.name.icontains(value))
+  .whereIf(minAge, (u, value) => u.age.gte(value));
+```
+
+### Sorting and projection
+
+Direction lives on the column, so multi-key sorts read in one place:
+
+```ts
+users
+  .orderBy((u) => [u.status, u.created_at.desc(), u.last_login.nullsLast()])
   .select((u) => ({ id: u.id, signedUp: u.created_at }))
   .findMany();
 ```
 
-### Existence
+`orderByDescending`, `thenBy`, and `thenByDescending` remain as compatibility aliases.
+
+### Existence and relations
+
+Existence uses one vocabulary: `any` / `none` / `all`.
 
 ```ts
-users.any((u) => u.status.eq("active"));
-users.all((u) => u.age.gte(18));
+await users.any((u) => u.status.eq("active"));
+
+users.where((u) => u.posts.any((p) => p.published.isTrue()));
+users.where((u) => u.posts.none((p) => p.flagged.isTrue()));
+users.where((u) => u.posts.all((p) => p.published.isTrue()));
 ```
 
-### Relations
-
-```ts
-users.where((u) => u.posts.some((p) => p.published.eq(true)));
-users.where((u) => u.posts.none((p) => p.flagged.eq(true)));
-users.where((u) => u.posts.every((p) => p.published.eq(true)));
-```
-
-`some()`, `none()`, and `every()` also accept no refinement.
+`all` is true when there are no related rows; SQL null does not satisfy the predicate. `some` and `every` remain as deprecated aliases for `any` and `all`.
 
 ### Joins
 
-```ts
-users.innerJoin(posts, (u, p) => u.id.eq(p.userId));
-users.innerJoin(posts, (u) => u.id, (p) => p.userId);
-users.leftJoin(posts, (u, p) => u.id.eq(p.userId));
-users.rightJoin(posts, (u, p) => u.id.eq(p.userId));
-users.fullJoin(posts, (u, p) => u.id.eq(p.userId));
-```
-
-Aliases and self-joins:
+Every join callback takes one destructured scope object. Table names are the default aliases.
 
 ```ts
-const manager = users.as("manager");
-users.leftJoin(manager, (u, m) => u.managerId.eq(m.id));
+users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
+users.leftJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
+users.rightJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
+users.fullJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
 ```
 
-Joined-scope operations:
+Self-joins and duplicate table names require `.as()`:
+
+```ts
+users.leftJoin(users.as("manager"), ({ users, manager }) =>
+  users.managerId.eq(manager.id),
+);
+```
+
+Omitting `.as()` for a self-join is a type error and a runtime error. Compound conditions use the same `and` / `or` vocabulary:
+
+```ts
+users.innerJoin(posts, ({ users, posts }) =>
+  andJoin(users.id.eq(posts.user_id), posts.published.isTrue()),
+);
+```
+
+Raw join conditions use the standalone `joinSql` tag; column handles render as alias-qualified identifiers and other values stay bound parameters:
+
+```ts
+users.innerJoin(posts, ({ users, posts }) =>
+  joinSql`${users.id} = ${posts.user_id} AND ${posts.published} = ${true}`,
+);
+```
+
+Joined-scope operations use the same scope object:
 
 ```ts
 users
-  .innerJoin(posts.as("posts"), (u, p) => u.id.eq(p.userId))
-  .where((u, p) => p.published.eq(true))
-  .orderBy((_u, p) => p.id)
-  .select((u, p) => ({ userId: u.id, postId: p.id }))
+  .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .where(({ posts }) => posts.published.isTrue())
+  .orderBy(({ users, posts }) => [users.status, posts.id.desc()])
+  .select(({ users, posts }) => ({ userId: users.id, postId: posts.id }))
   .findMany();
 ```
 
-Raw join conditions receive a join-aware SQL tag as the third callback argument:
+Chained joins extend the same scope by alias. `select` returns a flat projection; `findMany()` without `select` returns the nested join shape.
 
-```ts
-users.innerJoin(posts, (u, p, q) => q`${u.id} = ${p.userId}`);
-```
-
-The join callback is `(left, right, sql)`. The second argument is the row being joined, and the third is the join-aware SQL tag. Joined-scope `where`, `orderBy`, and `select` callbacks receive `(base, firstJoinedRow, joinedByAlias)`.
+The key-selector overload (`(u) => u.id`, `(p) => p.user_id`) has been removed; the predicate form is the single join spelling.
 
 ### Grouping
+
+Select once, then filter and order the projected names. The builder inlines aggregate expressions into `HAVING`, because PostgreSQL does not allow output aliases there.
 
 ```ts
 orders
   .groupBy((o) => o.status)
-  .having((g) => g.count().gt(1))
-  .orderByDescending((g) => g.count())
   .select((g) => ({
     status: g.key,
     orders: g.count(),
     revenue: g.sum((o) => o.total),
   }))
+  .having((r) => r.revenue.gt(1000))
+  .orderBy((r) => [r.revenue.desc(), r.status.asc()])
   .findMany();
 ```
 
@@ -112,20 +151,22 @@ orders
   }));
 ```
 
-Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `avg`, `min`, `max`. `HAVING` supports `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, and `.and()` / `.or()` composition.
+`having()` and `orderBy()` also work before `select()` with the `g` proxy. `g.key` remains the group-key marker.
 
-Current aggregate result types:
+Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `avg`, `min`, `max`.
 
-| Aggregate | Current type |
+| Aggregate | Result type |
 | --- | --- |
-| `count()` | `number` |
+| `count()` | `number`, cast to `int8` and rejected above `Number.MAX_SAFE_INTEGER` |
 | `countBig()` | `bigint` |
-| `countDistinct()` | `number` |
-| `sum()` | `string` |
+| `countDistinct()` | `number`, same safe-integer check |
+| `sum(bigint column)` | `bigint` |
+| `sum(integer column)` | `string \| bigint`; runtime returns `bigint` for integer schemas |
+| `sum(numeric column)` | `string` |
 | `avg()` | `string` |
 | `min()` / `max()` | selected column type |
 
-Open aggregate question: the design policy below prefers `sum(int) -> bigint`, but the implementation currently returns the raw PostgreSQL representation as `string`. Decide before publishing docs.
+`bigint` does not survive `JSON.stringify`; convert explicitly when serializing.
 
 ### Deprecated builder forms
 
@@ -137,25 +178,30 @@ These still work but are marked deprecated:
 - `groupBy(columns[])`
 - `whereRelated` / `whereMissing` / `whereEvery`
 - string/schema join overloads
+- relation `some` / `every`
+
+### Canonical clause order
+
+`join → where → groupBy → having → orderBy → select → terminal`
+
+Object equality stays only for pure-equality `AND` filters, where it is the shortest form.
 
 ### Known gaps
 
 - Adapter-table grouping is not implemented yet.
 - The README and guides have not been fully migrated to LINQ syntax.
-- Join callback second/third argument ergonomics need a final review for multi-join queries.
-- Aggregate type policy needs a final decision for `sum(int)` and whole-table nullability.
+- The ESLint preset and codemod for deprecated forms are not shipped yet.
+- Chained self-joins are guarded at runtime; the type-level guard currently covers the first join.
 
-### Review questions
+### Resolved review decisions
 
-These are the open syntax questions to settle before the public docs are rewritten:
-
-1. Is the joined-scope callback shape `(base, firstJoinedRow, joinedByAlias)` the right one, or should every joined table be exposed by alias only once a second join exists?
-2. Should a joined `select` keep returning a flat projection, or should it preserve the nested join shape used by `findMany()`?
-3. Is `g.key` as a sentinel for the group key the clearest option, or should grouping destructure the key (for example `select(({ key, count }) => ...)`)?
-4. Should `having()` receive the same `GroupProxy` as `select()`, and should aggregate ordering accept the aggregate directly or a selected alias?
-5. Is `count()` returning `number` with `countBig()` as the opt-in the right default?
-6. Should `sum(int)` return `bigint` (design policy) or `string` (current implementation)?
-7. Is the third join callback argument (`q` / `joinSql`) the right escape hatch, or should raw conditions use a standalone `whereSql`-style helper?
+1. Join callbacks use one destructured scope object; positional arguments and the third `sql` callback argument are gone.
+2. Joined `select` returns a flat projection; nesting is only the default `findMany()` shape.
+3. `g.key` is the group key marker.
+4. `having()` and `orderBy()` accept the projected result after `select()`, while still working before it with the `g` proxy.
+5. `count()` returns `number` with an `int8` safe-integer guard; `countBig()` is the opt-in.
+6. `sum(int)` returns `bigint`; `sum(numeric)` and `avg` stay `string`.
+7. `joinSql` is a standalone tag, not a callback argument.
 
 ## Changes from the previous draft
 
@@ -439,9 +485,8 @@ Tests:
 ## Phase 2: Selector pipeline
 
 - `orderBy((u) => u.name)`
-- `orderByDescending((u) => u.created_at)`
-- `thenBy((u) => u.id)`
-- `thenByDescending((u) => u.id)`
+- `orderBy((u) => [u.status, u.created_at.desc(), u.last_login.nullsLast()])`
+- `orderByDescending`, `thenBy`, and `thenByDescending` as compatibility aliases
 - `select((u) => ({ id: u.id, email: u.email, signedUp: u.created_at }))`
 
 Selector lambdas run in the same scope machinery. The returned column reference (or an object whose values are column references) is consumed by the return. Any other pending reference or predicate throws, so a stray `u.name;` is caught here too.
@@ -455,12 +500,12 @@ Keep `select(["id", "email"])` as the validated shorthand.
 ## Phase 3: Relations and quantifiers
 
 ```ts
-users.where((u) => u.posts.some((p) => p.published));
-users.where((u) => u.posts.none((p) => p.flagged));
-users.where((u) => u.posts.every((p) => p.published));
+users.where((u) => u.posts.any((p) => p.published.isTrue()));
+users.where((u) => u.posts.none((p) => p.flagged.isTrue()));
+users.where((u) => u.posts.all((p) => p.published.isTrue()));
 ```
 
-Lower `some`, `none` and `every` onto the existing relation `EXISTS` machinery. `every` must use `IS NOT TRUE`, not `NOT (predicate)`, so nullable predicates fail as documented.
+Lower `any`, `none` and `all` onto the existing relation `EXISTS` machinery. `all` must use `IS NOT TRUE`, not `NOT (predicate)`, so nullable predicates fail as documented. `some` and `every` remain deprecated aliases.
 
 The inner lambda opens its own scope and receives a row proxy typed from the relation's schema. The predicate it returns becomes an operand consumed by the outer scope. Predicates from the inner scope must not leak into the outer one, and the reverse.
 
@@ -472,19 +517,11 @@ The join surface takes table objects, not a string plus schema. The table alread
 knows its name, schema, and mapping.
 
 ```ts
-users.innerJoin(posts, (u, p) => u.id.eq(p.userId));
+users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.userId));
 ```
 
-### Key-selector form
-
-For the common equi-join, provide LINQ's `on a equals b` shape:
-
-```ts
-users.innerJoin(posts, (u) => u.id, (p) => p.userId);
-```
-
-The callback form remains for compound or non-equality conditions. The key
-selector form must type-check that both sides are comparable.
+The callback receives one destructured scope object. The key-selector form was
+removed during review: two lambdas cost more to read than one predicate.
 
 ### Aliases and self-joins
 
@@ -492,7 +529,7 @@ selector form must type-check that both sides are comparable.
 
 ```ts
 const manager = users.as("manager");
-users.leftJoin(manager, (u, m) => u.managerId.eq(m.id));
+users.leftJoin(manager, ({ users, manager }) => users.managerId.eq(manager.id));
 ```
 
 Join targets keep their schema and alias together. Aliases must not collide with
@@ -592,10 +629,13 @@ orders.groupBy((o) => ({ status: o.status, region: o.region }));
 // g.key.status, g.key.region
 ```
 
-`orderBy` must accept aggregate expressions:
+`orderBy` must accept aggregate sort terms, and `select()` should come first so
+`having()` and `orderBy()` can reference the projected names:
 
 ```ts
-.orderByDescending((g) => g.sum((o) => o.total))
+.select((g) => ({ status: g.key, revenue: g.sum((o) => o.total) }))
+.having((r) => r.revenue.gt(1000))
+.orderBy((r) => r.revenue.desc())
 ```
 
 ### Aggregate result policy
@@ -614,7 +654,7 @@ Lock this before implementation:
 Grouped aggregates are nullable only when the source column is nullable; groups
 are never empty. Whole-table aggregates without `groupBy` are always nullable.
 
-This phase is implemented. The open decision is whether `sum(int)` stays as `string` (current implementation) or becomes `bigint` per the policy table above.
+This phase is implemented. `sum(int)` returns `bigint`; `sum(numeric)` and `avg` stay `string`.
 
 ## Phase 6: Docs and deprecations
 
@@ -633,21 +673,26 @@ This phase is implemented. The open decision is whether `sum(int)` stays as `str
 - **Zod unwrapping.** Deciding whether a field is a non-nullable boolean at runtime must see through `.default()`, `.optional()`, `.nullable()`, `.pipe()`, effects and brands. When in doubt it must refuse the bare-boolean shortcut and point to `.eq(true)`, rather than guess.
 - **Adapter tables.** Adapters cannot reliably report boolean or nullable metadata. They get the full guard, but not the bare-boolean predicate. Document `.eq(true)` as their path.
 - **Projection aliases.** `select` with renamed keys needs its own projection path. Do not force it through the current column-list `select`.
-- **Aggregate types.** Resolved except `sum(int)`: implementation returns `string`, the policy table prefers `bigint`.
+- **Aggregate types.** Resolved: `sum(int)` returns `bigint`; `sum(numeric)` and `avg` stay `string`.
 
 ## Implementation status
 
 Done:
 
 - `where(row => predicate)` with typed column handles and the misuse guard
-- `orderBy`, `orderByDescending`, `thenBy`, `thenByDescending` selector forms
+- `orderBy` selector arrays with `.desc()` / `.nullsFirst()` / `.nullsLast()`
+- `orderByDescending`, `thenBy`, and `thenByDescending` compatibility aliases
 - `select(row => ({ alias: row.column }))` projection
 - `any()` and `all()` terminals
-- Relation `some()`, `none()`, and `every()` quantifiers
-- Table-object joins with aliases, predicate callbacks, and key selectors
-- Joined-scope `where`, `orderBy`, `select`, and raw `sql` callbacks
+- Relation `any()`, `none()`, and `all()` quantifiers
+- Boolean `isTrue()` / `isFalse()`
+- Same-direction predicate chains with mixed-chain guards
+- `whereIf()` optional filters
+- Table-object joins with a destructured scope, aliases, and chained joins
+- Joined-scope `where`, `orderBy`, `select`, and standalone `joinSql`
 - Right and full joins with nullability
-- LINQ grouping, HAVING, composite keys, and aggregate ordering
+- LINQ grouping, composite keys, and select-then-HAVING/orderBy
+- Safe integer counts and `sum(int) -> bigint`
 - Adapter-table support for where, orderBy, select, any, and all
 - Builder-form deprecations for where, orderBy, select, and relation filters
 - Monomorphic runtime handles, cached proxies, trusted predicate validation
@@ -658,15 +703,14 @@ Still to land:
 - Adapter-table grouping support
 - Full README migration to LINQ syntax
 - README rewrite for every advanced guide
+- ESLint preset and codemod for deprecated forms
 - Removal of deprecated builder overloads in the next major
 
 ## Recommended next action
 
-**Syntax review before documentation.** Phases 1–5 are implemented and covered by runtime and type tests. Before rewriting the README and guides:
+The syntax review is applied and the implementation is green. Next:
 
-1. Review the "Current implemented syntax" section and the review questions above.
-2. Decide the `sum(int)` result type and any callback-shape changes.
-3. Apply accepted syntax changes to the implementation and tests.
-4. Only then migrate the README, advanced guides, and migration table (Phase 6).
-
-Adapter-table grouping and removal of the deprecated builder overloads are separate follow-ups and do not block the documentation pass.
+1. Migrate the README and advanced guides to the canonical syntax above (Phase 6).
+2. Add adapter-table grouping.
+3. Ship the ESLint preset and codemod for deprecated forms.
+4. Remove deprecated builder overloads in the next major.
