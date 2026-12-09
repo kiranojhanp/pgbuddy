@@ -2,6 +2,7 @@ import type { Row, Sql } from "postgres";
 import type { input as ZodInput, ZodIssue, ZodObject, output as ZodOutput, ZodRawShape } from "zod";
 import { type DeferredQuery, deferredQuery } from "./deferred";
 import { Errors, QueryError, type QueryErrorCode, TableError } from "./errors";
+import { createGroupKey, createGroupKeyObject, LinqGroupedQuery } from "./linq/group";
 import {
   compileJoinColumn,
   compileJoinExpr,
@@ -16,6 +17,7 @@ import {
   joinSql,
 } from "./linq/join";
 import {
+  createRowProxy,
   evaluateColumnSelector,
   evaluateProjectionSelector,
   evaluateWhere,
@@ -26,6 +28,7 @@ import { zodColumnNames } from "./linq/zod-fields";
 import { isSqlParam } from "./params";
 import {
   getPredicateNode,
+  isColumnLike,
   isPredicate,
   isPredicateTrusted,
   markPredicateTrusted,
@@ -2464,25 +2467,85 @@ export class ZodTable<
     );
   }
 
+  groupBy<TKey extends RowColumn<RowFromSchema<S>>>(
+    selector: (row: RowProxy<RowFromSchema<S>>) => TKey
+  ): LinqGroupedQuery<RowFromSchema<S>, ColumnValue<TKey>>;
+  groupBy<TKeys extends Record<string, RowColumn<RowFromSchema<S>>>>(
+    selector: (row: RowProxy<RowFromSchema<S>>) => TKeys
+  ): LinqGroupedQuery<RowFromSchema<S>, { [P in keyof TKeys]: ColumnValue<TKeys[P]> }>;
+  /** @deprecated Use groupBy((row) => row.column). */
   groupBy<
     G extends readonly (keyof RowFromSchema<S> & string)[],
     X extends ComputedMap = Record<never, never>,
   >(
     columns: G,
     aggregates?: X
-  ): GroupedQuery<RowFromSchema<S>, SelectKeys<RowFromSchema<S>>, I, G, X> {
-    const shape = getShape(this.schema);
+  ): GroupedQuery<RowFromSchema<S>, SelectKeys<RowFromSchema<S>>, I, G, X>;
+  groupBy(input: unknown, aggregates?: ComputedMap): unknown {
+    if (typeof input === "function") {
+      const fields = zodColumnNames(this.schema);
+      const value = (input as (row: RowProxy<RowFromSchema<S>>) => unknown)(
+        createRowProxy<RowFromSchema<S>>(fields, false)
+      );
 
+      if (isColumnLike(value)) {
+        return new LinqGroupedQuery<RowFromSchema<S>, unknown>(
+          this.table as unknown as Table<
+            RowFromSchema<S>,
+            SelectKeys<RowFromSchema<S>>,
+            RowFromSchema<S>
+          >,
+          [value.field as keyof RowFromSchema<S> & string],
+          createGroupKey(value.field),
+          fields,
+          (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false)
+        );
+      }
+
+      if (isPlainObject(value)) {
+        const keyFields: (keyof RowFromSchema<S> & string)[] = [];
+        const keyMap: Record<string, string> = {};
+        for (const [alias, column] of Object.entries(value)) {
+          if (!isColumnLike(column)) {
+            throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
+          }
+          keyFields.push(column.field as keyof RowFromSchema<S> & string);
+          keyMap[alias] = column.field;
+        }
+        if (keyFields.length === 0) {
+          throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
+        }
+        return new LinqGroupedQuery<RowFromSchema<S>, unknown>(
+          this.table as unknown as Table<
+            RowFromSchema<S>,
+            SelectKeys<RowFromSchema<S>>,
+            RowFromSchema<S>
+          >,
+          keyFields,
+          createGroupKeyObject(keyMap),
+          fields,
+          (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false)
+        );
+      }
+
+      throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
+    }
+
+    const columns = input as readonly (keyof RowFromSchema<S> & string)[];
+    if (!Array.isArray(columns)) {
+      throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
+    }
+    const shape = getShape(this.schema);
     for (const column of columns) {
       ensureFieldExists(shape, column, Errors.SELECT.INVALID_COLUMNS, "INVALID_COLUMNS");
     }
 
-    return this.table.groupBy(columns as never, aggregates) as GroupedQuery<
+    return this.table.groupBy(columns as never, aggregates as never) as GroupedQuery<
       RowFromSchema<S>,
       SelectKeys<RowFromSchema<S>>,
       I,
-      G,
-      X
+      never,
+      never
     >;
   }
 

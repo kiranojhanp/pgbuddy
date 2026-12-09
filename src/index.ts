@@ -135,6 +135,8 @@ export {
   isUniqueViolation,
   PostgresErrorCodes,
 } from "./database-errors";
+export type { Aggregate, GroupProxy, HavingExpr } from "./linq/group";
+export { LinqGroupedQuery, LinqGroupedResult } from "./linq/group";
 export type { JoinColumn, JoinExpr, JoinRow, JoinTarget } from "./linq/join";
 export { andJoin, joinSql, orJoin } from "./linq/join";
 export type {

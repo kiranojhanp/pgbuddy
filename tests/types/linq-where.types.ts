@@ -141,3 +141,21 @@ const fullJoined = usersWithPosts
 declare const fullRow: Awaited<typeof fullJoined>[number];
 const _fullEmail: string | null = fullRow.email;
 const _fullPost: z.output<typeof PostSchema> | null = fullRow.posts;
+
+const groupedStatus = users
+  .groupBy((u) => u.status)
+  .having((g) => g.count().gt(1))
+  .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
+  .findMany();
+const _groupedStatus: Promise<Array<{ status: string; count: number; totalAge: string }>> =
+  groupedStatus;
+
+const groupedComposite = users
+  .groupBy((u) => ({ status: u.status, active: u.active }))
+  .select((g) => ({ status: g.key.status, active: g.key.active, count: g.count() }))
+  .findMany();
+const _groupedComposite: Promise<Array<{ status: string; active: boolean; count: number }>> =
+  groupedComposite;
+
+// @ts-expect-error - unknown aggregate alias in HAVING
+users.groupBy((u) => u.status).having((g) => g.missing().gt(1));

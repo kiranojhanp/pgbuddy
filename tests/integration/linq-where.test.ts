@@ -290,6 +290,38 @@ describe("LINQ-style where", () => {
     expect(noneFlagged.map((row) => row.id)).toEqual([1, 2]);
   });
 
+  test("supports grouping and aggregates", async () => {
+    const grouped = await users()
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
+      .findMany();
+
+    expect(grouped).toEqual([
+      { status: "active", count: 3, totalAge: "87" },
+      { status: "inactive", count: 1, totalAge: "45" },
+    ]);
+
+    const filtered = await users()
+      .groupBy((u) => u.status)
+      .having((g) => g.count().gt(1))
+      .select((g) => ({ status: g.key, count: g.count() }))
+      .findMany();
+    expect(filtered).toEqual([{ status: "active", count: 3 }]);
+
+    const ordered = await users()
+      .groupBy((u) => u.status)
+      .orderByDescending((g) => g.count())
+      .select((g) => ({ status: g.key, count: g.count() }))
+      .findMany();
+    expect(ordered.map((row) => row.status)).toEqual(["active", "inactive"]);
+
+    const composite = await users()
+      .groupBy((u) => ({ status: u.status, active: u.active }))
+      .select((g) => ({ status: g.key.status, active: g.key.active, count: g.count() }))
+      .findMany();
+    expect(composite).toHaveLength(3);
+  });
+
   test("supports table-object joins", async () => {
     const rows = await users()
       .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
