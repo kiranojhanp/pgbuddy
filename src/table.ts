@@ -1861,6 +1861,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     const parts: SqlFragment[] = [];
     const countDistinct = options.countDistinct ?? [];
     const sum = options.sum ?? [];
+    const sumInt = options.sumInt ?? [];
     const avg = options.avg ?? [];
     const min = options.min ?? [];
     const max = options.max ?? [];
@@ -1873,6 +1874,9 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       parts.push(this.sql`COUNT(DISTINCT ${this.sql(this.resolveColumn(column) as never)})::int8`);
     }
     for (const column of sum) {
+      parts.push(this.sql`SUM(${this.sql(this.resolveColumn(column) as never)})`);
+    }
+    for (const column of sumInt) {
       parts.push(this.sql`SUM(${this.sql(this.resolveColumn(column) as never)})`);
     }
     for (const column of avg) {
@@ -1906,6 +1910,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     const result: AggregateResult = {
       countDistinct: {},
       sum: {},
+      sumInt: {},
       avg: {},
       min: {},
       max: {},
@@ -1927,6 +1932,12 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     for (const column of sum) {
       const value = row[index];
       result.sum[column] = value === null || value === undefined ? null : Number(value);
+      index += 1;
+    }
+    for (const column of sumInt) {
+      const value = row[index];
+      result.sumInt[column] =
+        value === null || value === undefined ? null : BigInt(value as string);
       index += 1;
     }
     for (const column of avg) {

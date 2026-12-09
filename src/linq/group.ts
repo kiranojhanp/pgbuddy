@@ -1,7 +1,7 @@
 import type { Row, Sql } from "postgres";
 import type { Table } from "../table";
 import type { SelectKeys, SqlExpression, SqlFragment } from "../types";
-import type { RowColumn, RowProxy } from "./types";
+import type { Column, RowColumn, RowProxy } from "./types";
 
 const GROUP_KEY = Symbol("pgbuddy.groupKey");
 const AGGREGATE = Symbol("pgbuddy.aggregate");
@@ -63,6 +63,9 @@ type NumericColumn<T extends Row> = {
   [K in keyof T]-?: NonNullable<T[K]> extends number | bigint ? RowProxy<T>[K] : never;
 }[keyof T];
 
+type SumIntValue<C> =
+  C extends Column<unknown, Row, infer N> ? (N extends true ? bigint | null : bigint) : never;
+
 export interface GroupProxy<T extends Row, K> {
   readonly key: K;
   count(): Aggregate<number>;
@@ -70,7 +73,7 @@ export interface GroupProxy<T extends Row, K> {
   countDistinct(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<number>;
   sum(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<string>;
   /** Sum an integer or bigint column as `bigint`. Runtime-validated. */
-  sumInt(selector: (row: RowProxy<T>) => NumericColumn<T>): Aggregate<bigint>;
+  sumInt<C extends NumericColumn<T>>(selector: (row: RowProxy<T>) => C): Aggregate<SumIntValue<C>>;
   avg(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<string>;
   min<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
   max<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
@@ -256,7 +259,7 @@ const makeAggregate = <V>(
 };
 
 const fieldFromSelector = <T extends Row>(
-  selector: (row: RowProxy<T>) => RowColumn<T>,
+  selector: (row: RowProxy<T>) => unknown,
   fields: ReadonlySet<string>,
   createRowProxy: (fields: ReadonlySet<string>) => RowProxy<T>,
   columnMap?: Readonly<Record<string, string>>

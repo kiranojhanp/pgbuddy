@@ -1,5 +1,6 @@
 import type { Row, Sql } from "postgres";
 import type { ColumnMap, SqlFragment } from "../types";
+import { markTrackedConsumed, registerTracked } from "./predicate-scope";
 
 const JOIN_EXPR = Symbol("pgbuddy.joinExpr");
 const JOIN_COLUMN = Symbol("pgbuddy.joinColumn");
@@ -69,9 +70,11 @@ const makeExpr = (compile: (sql: Sql<Record<string, unknown>>) => SqlFragment): 
   const expr = {
     [JOIN_EXPR]: true as const,
     and(other: JoinExpr) {
+      markTrackedConsumed(other);
       return makeExpr((sql) => sql`(${compile(sql)}) AND (${compileJoinExpr(other, sql)})`);
     },
     or(other: JoinExpr) {
+      markTrackedConsumed(other);
       return makeExpr((sql) => sql`(${compile(sql)}) OR (${compileJoinExpr(other, sql)})`);
     },
     not() {
@@ -100,11 +103,14 @@ export const isJoinSortTerm = (value: unknown): value is JoinSortTerm =>
 const columnRef = (sql: Sql<Record<string, unknown>>, column: JoinColumn<unknown>): SqlFragment =>
   sql`${sql(column.alias)}.${sql(column.column)}`;
 
-const compare = (left: JoinColumn<unknown>, operator: string, value: unknown): JoinExpr =>
-  makeExpr((sql) => {
+const compare = (left: JoinColumn<unknown>, operator: string, value: unknown): JoinExpr => {
+  markTrackedConsumed(left);
+  if (isJoinColumn(value)) markTrackedConsumed(value);
+  return makeExpr((sql) => {
     const right = isJoinColumn(value) ? columnRef(sql, value) : sql`${value}`;
     return sql`${columnRef(sql, left)} ${sql.unsafe(operator)} ${right}`;
   });
+};
 
 const makeJoinSort = (
   alias: string,
@@ -128,23 +134,56 @@ const makeColumn = (alias: string, column: string): JoinColumn<unknown> => {
     [JOIN_COLUMN]: true as const,
     alias,
     column,
-    eq: (value: unknown) => compare(handle, "=", value),
-    ne: (value: unknown) => compare(handle, "<>", value),
-    gt: (value: unknown) => compare(handle, ">", value),
-    gte: (value: unknown) => compare(handle, ">=", value),
-    lt: (value: unknown) => compare(handle, "<", value),
-    lte: (value: unknown) => compare(handle, "<=", value),
-    in: (values: readonly unknown[]) =>
-      makeExpr((sql) => sql`${columnRef(sql, handle)} = ANY(${values as never})`),
-    isNull: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS NULL`),
-    isNotNull: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS NOT NULL`),
-    isTrue: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS TRUE`),
-    isFalse: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS FALSE`),
+    eq: (value: unknown) => {
+      markTrackedConsumed(handle);
+      return compare(handle, "=", value);
+    },
+    ne: (value: unknown) => {
+      markTrackedConsumed(handle);
+      return compare(handle, "<>", value);
+    },
+    gt: (value: unknown) => {
+      markTrackedConsumed(handle);
+      return compare(handle, ">", value);
+    },
+    gte: (value: unknown) => {
+      markTrackedConsumed(handle);
+      return compare(handle, ">=", value);
+    },
+    lt: (value: unknown) => {
+      markTrackedConsumed(handle);
+      return compare(handle, "<", value);
+    },
+    lte: (value: unknown) => {
+      markTrackedConsumed(handle);
+      return compare(handle, "<=", value);
+    },
+    in: (values: readonly unknown[]) => {
+      markTrackedConsumed(handle);
+      return makeExpr((sql) => sql`${columnRef(sql, handle)} = ANY(${values as never})`);
+    },
+    isNull: () => {
+      markTrackedConsumed(handle);
+      return makeExpr((sql) => sql`${columnRef(sql, handle)} IS NULL`);
+    },
+    isNotNull: () => {
+      markTrackedConsumed(handle);
+      return makeExpr((sql) => sql`${columnRef(sql, handle)} IS NOT NULL`);
+    },
+    isTrue: () => {
+      markTrackedConsumed(handle);
+      return makeExpr((sql) => sql`${columnRef(sql, handle)} IS TRUE`);
+    },
+    isFalse: () => {
+      markTrackedConsumed(handle);
+      return makeExpr((sql) => sql`${columnRef(sql, handle)} IS FALSE`);
+    },
     asc: () => makeJoinSort(alias, column, "ASC"),
     desc: () => makeJoinSort(alias, column, "DESC"),
     nullsFirst: () => makeJoinSort(alias, column, undefined, "first"),
     nullsLast: () => makeJoinSort(alias, column, undefined, "last"),
   } as JoinColumn<unknown>;
+  registerTracked(handle);
   return handle;
 };
 
@@ -187,6 +226,9 @@ export function compileJoinExpr(expr: JoinExpr, sql: Sql<Record<string, unknown>
 }
 
 export function joinSql(strings: TemplateStringsArray, ...values: unknown[]): JoinExpr {
+  for (const value of values) {
+    if (isJoinColumn(value)) markTrackedConsumed(value);
+  }
   return makeExpr((sql) => {
     const mapped = values.map((value) => (isJoinColumn(value) ? columnRef(sql, value) : value));
     return sql(strings, ...(mapped as never[]));

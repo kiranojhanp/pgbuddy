@@ -647,7 +647,14 @@ export function and(...expressions: JoinExpr[]): JoinExpr;
 export function and<T extends Row>(
   ...values: AnyPredicate<T>[] | JoinExpr[]
 ): AndPredicate<T> | JoinExpr {
-  if (values.length > 0 && values.every(isJoinExpr)) {
+  const joinCount = values.filter(isJoinExpr).length;
+  if (joinCount > 0 && joinCount !== values.length) {
+    throw new QueryError(
+      "and() cannot mix row predicates and join expressions; group each kind separately",
+      { code: "INVALID_WHERE" }
+    );
+  }
+  if (joinCount === values.length && values.length > 0) {
     return (values as JoinExpr[]).reduce((left, right) => left.and(right));
   }
   return andPredicates(...(values as AnyPredicate<T>[]));
@@ -660,7 +667,14 @@ export function or(...expressions: JoinExpr[]): JoinExpr;
 export function or<T extends Row>(
   ...values: AnyPredicate<T>[] | JoinExpr[]
 ): OrPredicate<T> | JoinExpr {
-  if (values.length > 0 && values.every(isJoinExpr)) {
+  const joinCount = values.filter(isJoinExpr).length;
+  if (joinCount > 0 && joinCount !== values.length) {
+    throw new QueryError(
+      "or() cannot mix row predicates and join expressions; group each kind separately",
+      { code: "INVALID_WHERE" }
+    );
+  }
+  if (joinCount === values.length && values.length > 0) {
     return (values as JoinExpr[]).reduce((left, right) => left.or(right));
   }
   return orPredicates(...(values as AnyPredicate<T>[]));

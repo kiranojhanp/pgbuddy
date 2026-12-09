@@ -23,6 +23,7 @@ import {
   type JoinSortTerm,
   type JoinTarget,
 } from "./linq/join";
+import { assertScopeComplete, PredicateScope, runInScope } from "./linq/predicate-scope";
 import {
   createRowProxy,
   evaluateOrderSelector,
@@ -2622,14 +2623,20 @@ export class ZodTable<
       );
     }
 
-    const left = createJoinRow<RowFromSchema<S>>(
-      this.getFieldNames(),
-      baseAlias,
-      this.getNameOptions().columnMap
-    );
-    const right = createJoinRow<RowFromSchema<S2>>(fields, alias, targetOptions.columnMap);
-    const scope = { [baseAlias]: left, [alias]: right };
-    const expression = (on as (scope: Record<string, JoinRow<Row>>) => JoinExpr)(scope);
+    const predicateScope = new PredicateScope();
+    const expression = runInScope(predicateScope, () => {
+      const left = createJoinRow<RowFromSchema<S>>(
+        this.getFieldNames(),
+        baseAlias,
+        this.getNameOptions().columnMap
+      );
+      const right = createJoinRow<RowFromSchema<S2>>(fields, alias, targetOptions.columnMap);
+      return (on as (scope: Record<string, JoinRow<Row>>) => JoinExpr)({
+        [baseAlias]: left,
+        [alias]: right,
+      });
+    });
+    assertScopeComplete(predicateScope, expression);
     const fragment = compileJoinExpr(expression, this.table.getSql());
 
     const joinOptions = {
@@ -2761,9 +2768,16 @@ export class ZodTable<
 
     const shape = getShape(this.schema);
 
-    for (const key of ["countDistinct", "sum", "avg", "min", "max"] as const) {
+    for (const key of ["countDistinct", "sum", "sumInt", "avg", "min", "max"] as const) {
       for (const column of options[key] ?? []) {
         ensureFieldExists(shape, column, Errors.SELECT.INVALID_COLUMNS, "INVALID_COLUMNS");
+      }
+    }
+
+    for (const column of options.sumInt ?? []) {
+      const kind = columnKind(shape[column]);
+      if (kind !== "int" && kind !== "bigint") {
+        throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
       }
     }
 
@@ -3090,14 +3104,18 @@ export class ZodJoinQuery<
       );
     }
 
-    const { scope } = this.joinRows();
     const fields = targetTable.getFieldNames();
     const targetOptions = targetTable.getNameOptions();
-    const right = createJoinRow<Row>(fields, alias, targetOptions.columnMap);
-    const expression = (on as (scope: Record<string, JoinRow<Row>>) => JoinExpr)({
-      ...scope,
-      [alias]: right,
+    const predicateScope = new PredicateScope();
+    const expression = runInScope(predicateScope, () => {
+      const { scope } = this.joinRows();
+      const right = createJoinRow<Row>(fields, alias, targetOptions.columnMap);
+      return (on as (scope: Record<string, JoinRow<Row>>) => JoinExpr)({
+        ...scope,
+        [alias]: right,
+      });
     });
+    assertScopeComplete(predicateScope, expression);
     const fragment = compileJoinExpr(expression, this.join.getSql());
     const options = {
       table: targetTable.getTableName(),
@@ -3290,8 +3308,12 @@ export class ZodJoinQuery<
     input: WhereInput<T> | ((scope: JoinedScopeFor<B, T, Joined>) => JoinExpr)
   ): ZodJoinQuery<T, K, I, Joined, Base, B> {
     if (typeof input === "function") {
-      const { scope } = this.joinRows();
-      const expression = (input as (scope: Record<string, JoinRow<Row>>) => JoinExpr)(scope);
+      const predicateScope = new PredicateScope();
+      const expression = runInScope(predicateScope, () => {
+        const { scope } = this.joinRows();
+        return (input as (scope: Record<string, JoinRow<Row>>) => JoinExpr)(scope);
+      });
+      assertScopeComplete(predicateScope, expression);
       const fragment = compileJoinExpr(expression, this.join.getSql());
       return new ZodJoinQuery(this.join.whereRaw(fragment), this.baseFields, this.baseColumnMap);
     }

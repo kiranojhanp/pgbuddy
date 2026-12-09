@@ -9,7 +9,14 @@ const UserSchema = z.object({
   status: z.enum(["active", "inactive"]),
   age: z.number().int(),
   active: z.boolean(),
+  bonus: z.number().int().nullable(),
   last_login: z.date().nullable(),
+});
+
+const FloatSchema = z.object({
+  id: z.number().int(),
+  status: z.string(),
+  score: z.number(),
 });
 
 const PostSchema = z.object({
@@ -48,6 +55,7 @@ describe("LINQ-style where", () => {
         status TEXT NOT NULL,
         age INTEGER NOT NULL,
         active BOOLEAN NOT NULL,
+        bonus INTEGER NULL,
         last_login TIMESTAMPTZ NULL
       )
     `;
@@ -338,6 +346,66 @@ describe("LINQ-style where", () => {
       .orderBy((r) => r.totalAgeInt.desc())
       .findMany();
     expect(projected).toEqual([{ status: "active", count: 3, totalAge: "87", totalAgeInt: 87n }]);
+  });
+
+  test("sumInt is bigint, nullable, and rejected before querying", async () => {
+    const grouped = await users()
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, bonus: g.sumInt((u) => u.bonus) }))
+      .findMany();
+    expect(grouped.every((row) => row.bonus === null)).toBe(true);
+
+    const totals = await users().aggregate({ sumInt: ["age"] });
+    expect(totals.sumInt.age).toBe(132n);
+
+    const empty = await users()
+      .where({ id: -1 })
+      .aggregate({ sumInt: ["age"] });
+    expect(empty.sumInt.age).toBeNull();
+
+    let sent = 0;
+    const counted = new Proxy(sql, {
+      apply(target, thisArg, args) {
+        sent += 1;
+        return Reflect.apply(target, thisArg, args);
+      },
+    }) as typeof sql;
+    const countedDb = new PgBuddyClient(counted);
+    expect(() =>
+      countedDb
+        .table("linq_users", FloatSchema)
+        .groupBy((u) => u.status)
+        .select((g) => ({ total: g.sumInt((u) => u.score) }))
+    ).toThrow(/integer or bigint/);
+    expect(sent).toBe(0);
+  });
+
+  test("guards join-scope operands and mixed and/or calls", () => {
+    expect(() =>
+      users().innerJoin(posts().as("posts"), ({ linq_users, posts }) => {
+        linq_users.id;
+        return posts.id.eq(1);
+      })
+    ).toThrow(QueryError);
+
+    expect(() =>
+      users()
+        .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+        .where(({ linq_users, posts }) => {
+          linq_users.id;
+          return posts.published.isTrue();
+        })
+    ).toThrow(QueryError);
+
+    expect(() =>
+      users().innerJoin(posts().as("posts"), ({ linq_users, posts }) => {
+        const predicate = eq("id", 1);
+        return (and as (...values: unknown[]) => unknown)(
+          predicate,
+          linq_users.id.eq(posts.user_id)
+        ) as never;
+      })
+    ).toThrow(/cannot mix/i);
   });
 
   test("supports table-object joins", async () => {

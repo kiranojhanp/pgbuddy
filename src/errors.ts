@@ -80,7 +80,7 @@ export const Errors = {
     INVALID_CALLBACK: "where callback must return a predicate or a boolean column",
     ASYNC_CALLBACK: "where callback must be synchronous",
     UNUSED_PREDICATE:
-      "A where condition was created but never used. Did you write && or || instead of .and() or .or()?",
+      "A condition or column reference was created but never used. Did you write && or || instead of .and() or .or()?",
     MIXED_LOGIC:
       "Mixed .and()/.or() chains are ambiguous. Group explicitly with and(...) or or(...).",
     SCOPE_MISMATCH: "Predicate belongs to a different where callback",

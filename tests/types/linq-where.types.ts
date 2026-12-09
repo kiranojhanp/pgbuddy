@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { and, type PgBuddyClient, type Predicate, type RowProxy } from "../../src";
+import { and, eq, type PgBuddyClient, type Predicate, type RowProxy } from "../../src";
 
 const UserSchema = z.object({
   id: z.number().int(),
@@ -203,6 +203,23 @@ groupedForHaving.having((r) => r.missing.gt(1));
 
 // @ts-expect-error - sumInt only accepts numeric columns
 users.groupBy((u) => u.status).select((g) => ({ total: g.sumInt((u) => u.email) }));
+
+// @ts-expect-error - cannot mix row predicates and join expressions
+users.innerJoin(posts.as("posts"), ({ users, posts }) =>
+  // @ts-expect-error - cannot mix row predicates and join expressions
+  and(eq("id", 1), users.id.eq(posts.user_id))
+);
+
+const BonusSchema = z.object({
+  status: z.string(),
+  bonus: z.number().int().nullable(),
+});
+const bonuses = db.table("bonuses", BonusSchema);
+const nullableSum = bonuses
+  .groupBy((b) => b.status)
+  .select((g) => ({ status: g.key, total: g.sumInt((b) => b.bonus) }))
+  .findMany();
+const _nullableSum: Promise<Array<{ status: string; total: bigint | null }>> = nullableSum;
 
 const bareJoin = users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
 const _bareJoin = bareJoin;
