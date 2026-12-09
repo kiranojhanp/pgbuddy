@@ -1,6 +1,161 @@
 # PgBuddy LINQ-Style API: Implementation Plan (Revised)
 
-Status: revised · 9 December 2026
+Status: implemented through Phase 5 · 9 December 2026 · syntax review pending
+
+## Current implemented syntax — review this first
+
+This is the API that exists in the code today. Use this section as the review surface; the phase notes below preserve the reasoning and history.
+
+### Filters
+
+```ts
+users.where((u) => u.status.eq("active").and(u.age.gte(18)));
+users.where((u) => u.name.contains("ada").or(u.email.startsWith("ada@")));
+users.where((u) => u.deleted_at.isNull());
+users.where((u) => u.id.in(ids));
+users.where((u) => u.active.eq(true));
+```
+
+Column methods: `eq`, `ne`, `in`, `notIn`, `isNull`, `isNotNull`, `gt`, `gte`, `lt`, `lte`, `between`, `notBetween`, `like`, `ilike`, `contains`, `icontains`, `startsWith`, `endsWith`, array operators, and JSONB operators.
+
+Predicates compose with `.and()`, `.or()`, `.not()`, or the variadic `and()` / `or()` helpers.
+
+Boolean columns are not bare predicates. `u.active` is a column; use `.eq(true)`, `.not()`, `.and(...)`, or `.or(...)`.
+
+### Sorting and projection
+
+```ts
+users
+  .orderBy((u) => u.status)
+  .thenByDescending((u) => u.created_at)
+  .select((u) => ({ id: u.id, signedUp: u.created_at }))
+  .findMany();
+```
+
+### Existence
+
+```ts
+users.any((u) => u.status.eq("active"));
+users.all((u) => u.age.gte(18));
+```
+
+### Relations
+
+```ts
+users.where((u) => u.posts.some((p) => p.published.eq(true)));
+users.where((u) => u.posts.none((p) => p.flagged.eq(true)));
+users.where((u) => u.posts.every((p) => p.published.eq(true)));
+```
+
+`some()`, `none()`, and `every()` also accept no refinement.
+
+### Joins
+
+```ts
+users.innerJoin(posts, (u, p) => u.id.eq(p.userId));
+users.innerJoin(posts, (u) => u.id, (p) => p.userId);
+users.leftJoin(posts, (u, p) => u.id.eq(p.userId));
+users.rightJoin(posts, (u, p) => u.id.eq(p.userId));
+users.fullJoin(posts, (u, p) => u.id.eq(p.userId));
+```
+
+Aliases and self-joins:
+
+```ts
+const manager = users.as("manager");
+users.leftJoin(manager, (u, m) => u.managerId.eq(m.id));
+```
+
+Joined-scope operations:
+
+```ts
+users
+  .innerJoin(posts.as("posts"), (u, p) => u.id.eq(p.userId))
+  .where((u, p) => p.published.eq(true))
+  .orderBy((_u, p) => p.id)
+  .select((u, p) => ({ userId: u.id, postId: p.id }))
+  .findMany();
+```
+
+Raw join conditions receive a join-aware SQL tag as the third callback argument:
+
+```ts
+users.innerJoin(posts, (u, p, q) => q`${u.id} = ${p.userId}`);
+```
+
+The join callback is `(left, right, sql)`. The second argument is the row being joined, and the third is the join-aware SQL tag. Joined-scope `where`, `orderBy`, and `select` callbacks receive `(base, firstJoinedRow, joinedByAlias)`.
+
+### Grouping
+
+```ts
+orders
+  .groupBy((o) => o.status)
+  .having((g) => g.count().gt(1))
+  .orderByDescending((g) => g.count())
+  .select((g) => ({
+    status: g.key,
+    orders: g.count(),
+    revenue: g.sum((o) => o.total),
+  }))
+  .findMany();
+```
+
+Composite keys:
+
+```ts
+orders
+  .groupBy((o) => ({ status: o.status, region: o.region }))
+  .select((g) => ({
+    status: g.key.status,
+    region: g.key.region,
+    count: g.count(),
+  }));
+```
+
+Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `avg`, `min`, `max`. `HAVING` supports `eq`, `ne`, `gt`, `gte`, `lt`, `lte`, and `.and()` / `.or()` composition.
+
+Current aggregate result types:
+
+| Aggregate | Current type |
+| --- | --- |
+| `count()` | `number` |
+| `countBig()` | `bigint` |
+| `countDistinct()` | `number` |
+| `sum()` | `string` |
+| `avg()` | `string` |
+| `min()` / `max()` | selected column type |
+
+Open aggregate question: the design policy below prefers `sum(int) -> bigint`, but the implementation currently returns the raw PostgreSQL representation as `string`. Decide before publishing docs.
+
+### Deprecated builder forms
+
+These still work but are marked deprecated:
+
+- `where(object)` / `where(WhereCondition[])`
+- `orderBy(SortSpec[])`
+- `select(field[])`
+- `groupBy(columns[])`
+- `whereRelated` / `whereMissing` / `whereEvery`
+- string/schema join overloads
+
+### Known gaps
+
+- Adapter-table grouping is not implemented yet.
+- The README and guides have not been fully migrated to LINQ syntax.
+- Join callback second/third argument ergonomics need a final review for multi-join queries.
+- Aggregate type policy needs a final decision for `sum(int)` and whole-table nullability.
+
+### Review questions
+
+These are the open syntax questions to settle before the public docs are rewritten:
+
+1. Is the joined-scope callback shape `(base, firstJoinedRow, joinedByAlias)` the right one, or should every joined table be exposed by alias only once a second join exists?
+2. Should a joined `select` keep returning a flat projection, or should it preserve the nested join shape used by `findMany()`?
+3. Is `g.key` as a sentinel for the group key the clearest option, or should grouping destructure the key (for example `select(({ key, count }) => ...)`)?
+4. Should `having()` receive the same `GroupProxy` as `select()`, and should aggregate ordering accept the aggregate directly or a selected alias?
+5. Is `count()` returning `number` with `countBig()` as the opt-in the right default?
+6. Should `sum(int)` return `bigint` (design policy) or `string` (current implementation)?
+7. Is the third join callback argument (`q` / `joinSql`) the right escape hatch, or should raw conditions use a standalone `whereSql`-style helper?
 
 ## Changes from the previous draft
 
@@ -50,7 +205,7 @@ The existing predicate helpers (`eq`, `or`, `ilike`, and so on) remain as an esc
 
 ## Phase 1: Predicate lambdas
 
-This is the next deliverable.
+Implemented.
 
 ### Public API
 
@@ -459,7 +614,7 @@ Lock this before implementation:
 Grouped aggregates are nullable only when the source column is nullable; groups
 are never empty. Whole-table aggregates without `groupBy` are always nullable.
 
-This is the highest-risk type-system phase and comes last.
+This phase is implemented. The open decision is whether `sum(int)` stays as `string` (current implementation) or becomes `bigint` per the policy table above.
 
 ## Phase 6: Docs and deprecations
 
@@ -478,7 +633,7 @@ This is the highest-risk type-system phase and comes last.
 - **Zod unwrapping.** Deciding whether a field is a non-nullable boolean at runtime must see through `.default()`, `.optional()`, `.nullable()`, `.pipe()`, effects and brands. When in doubt it must refuse the bare-boolean shortcut and point to `.eq(true)`, rather than guess.
 - **Adapter tables.** Adapters cannot reliably report boolean or nullable metadata. They get the full guard, but not the bare-boolean predicate. Document `.eq(true)` as their path.
 - **Projection aliases.** `select` with renamed keys needs its own projection path. Do not force it through the current column-list `select`.
-- **Aggregate types.** Defer until Phase 5 and decide the policy before coding.
+- **Aggregate types.** Resolved except `sum(int)`: implementation returns `string`, the policy table prefers `bigint`.
 
 ## Implementation status
 
@@ -491,6 +646,8 @@ Done:
 - Relation `some()`, `none()`, and `every()` quantifiers
 - Table-object joins with aliases, predicate callbacks, and key selectors
 - Joined-scope `where`, `orderBy`, `select`, and raw `sql` callbacks
+- Right and full joins with nullability
+- LINQ grouping, HAVING, composite keys, and aggregate ordering
 - Adapter-table support for where, orderBy, select, any, and all
 - Builder-form deprecations for where, orderBy, select, and relation filters
 - Monomorphic runtime handles, cached proxies, trusted predicate validation
@@ -498,21 +655,18 @@ Done:
 
 Still to land:
 
-- `rightJoin` / `fullJoin`
-- `groupBy` / `having` / aggregate proxy syntax
+- Adapter-table grouping support
+- Full README migration to LINQ syntax
 - README rewrite for every advanced guide
 - Removal of deprecated builder overloads in the next major
 
 ## Recommended next action
 
-Implement Phase 1 only:
+**Syntax review before documentation.** Phases 1–5 are implemented and covered by runtime and type tests. Before rewriting the README and guides:
 
-1. Add the scope tracking for predicates and column references, and the fluent predicate methods.
-2. Add the row proxy with a handle per access, and the column methods.
-3. Add the `where(fn)` overload to `ZodTable` and `ValidatedTable`.
-4. Add null, empty-set, `in` null rejection, `LIKE` escaping and `icontains` semantics, plus variadic `and` / `or`.
-5. Export `RowProxy` and `Predicate`.
-6. Add the unit, integration, guard and type tests listed above.
-7. Update the README examples after the tests pass.
+1. Review the "Current implemented syntax" section and the review questions above.
+2. Decide the `sum(int)` result type and any callback-shape changes.
+3. Apply accepted syntax changes to the implementation and tests.
+4. Only then migrate the README, advanced guides, and migration table (Phase 6).
 
-Do not start selectors, joins or grouping until Phase 1 is green.
+Adapter-table grouping and removal of the deprecated builder overloads are separate follow-ups and do not block the documentation pass.
