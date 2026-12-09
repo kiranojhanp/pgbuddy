@@ -323,7 +323,6 @@ so generated `sumInt()` support matches the runtime schema check.
 ### Known gaps
 
 - Adapter-table grouping is not implemented yet.
-- Advanced guides still contain some builder-era examples.
 - A codemod for deprecated forms is not shipped; the ESLint preset is.
 - Chained self-joins are guarded at runtime; the type-level guard currently covers the first join.
 
@@ -855,6 +854,7 @@ Done:
 - Pre-select grouped `having()` / `orderBy()` marked deprecated
 - Adapter-table support for where, orderBy, select, any, and all
 - README cheat sheet and 2.x migration table
+- README, introduction, select, chainable, CRUD, advanced, examples, kitchen-sink, API reference, and recipes migrated to canonical syntax
 - ESLint preset for deprecated builder forms
 - Builder-form deprecations for where, orderBy, select, and relation filters
 - Monomorphic runtime handles, cached proxies, trusted predicate validation
@@ -863,16 +863,14 @@ Done:
 Still to land:
 
 - Adapter-table grouping support
-- Advanced guide migration to LINQ syntax
 - Codemod for deprecated forms
 - Removal of deprecated builder overloads in the next major
 
 ## Recommended next action
 
-The README and ESLint preset are in place. Next:
+The README, guides, and ESLint preset are in place. Next:
 
-1. Migrate the remaining advanced guides to the canonical syntax.
-2. Add adapter-table grouping.
-3. Ship the codemod for deprecated forms.
-4. Specify `describeColumns` for the server-table extension.
-5. Remove deprecated builder overloads in the next major.
+1. Add adapter-table grouping.
+2. Ship the codemod for deprecated forms.
+3. Specify `describeColumns` for the server-table extension.
+4. Remove deprecated builder overloads in the next major.

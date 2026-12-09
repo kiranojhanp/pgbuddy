@@ -11,8 +11,8 @@ transaction.
 
 ```ts
 const [rows, count] = await db.batch([
-  users.where({ status: "active" }).findMany(),
-  users.where({ status: "active" }).count(),
+  users.where((u) => u.status.eq("active")).findMany(),
+  users.where((u) => u.status.eq("active")).count(),
 ]);
 ```
 
@@ -44,7 +44,7 @@ Use `db.transaction` for sequential statements that depend on earlier results.
 Fixed-parameter prepared SELECT:
 
 ```ts
-const findActive = users.where({ status: "active" }).prepare();
+const findActive = users.where((u) => u.status.eq("active")).prepare();
 const first = await findActive();
 const second = await findActive();
 ```
@@ -53,7 +53,7 @@ Parameterized prepared SELECT:
 
 ```ts
 const findUser = users
-  .where({ id: db.param<number>("id") })
+  .where((u) => u.id.eq(db.param<number>("id")))
   .prepareParams<{ id: number }>();
 
 const ada = await findUser({ id: 1 });
@@ -75,7 +75,7 @@ const rows = await findUser([1]);
 Inspect a SELECT without executing it with `toSQL()`:
 
 ```ts
-const { text, parameters } = users.where({ status: "active" }).take(10).toSQL();
+const { text, parameters } = users.where((u) => u.status.eq("active")).take(10).toSQL();
 ```
 
 ## Transactions and retries
@@ -113,7 +113,7 @@ Transaction clients inherit the connection adapter, column mapping, and codecs.
 const controller = new AbortController();
 
 for await (const batch of users
-  .where({ status: "active" })
+  .where((u) => u.status.eq("active"))
   .signal(controller.signal)
   .stream(100)) {
   // batch is an array of rows
@@ -127,9 +127,9 @@ capped by `maxTake`.
 ## Query plans
 
 ```ts
-const plan = await users.where({ status: "active" }).explain();
+const plan = await users.where((u) => u.status.eq("active")).explain();
 
-const analyzed = await users.where({ status: "active" }).explain({
+const analyzed = await users.where((u) => u.status.eq("active")).explain({
   analyze: true,
   verbose: true,
   format: "text",
@@ -191,13 +191,14 @@ FROM, and USING fragments are raw SQL.
 ## JSONB and array predicates
 
 ```ts
-await assets.where(arrayContains("tags", ["typescript"])).findMany();
-await assets.where(arrayOverlaps("tags", ["db"])).findMany();
-await assets.where(jsonContains("metadata", { tier: "premium" })).findMany();
-await assets.where(jsonHasKey("metadata", "region")).findMany();
+await assets.where((a) => a.tags.arrayContains(["typescript"])).findMany();
+await assets.where((a) => a.tags.arrayOverlaps(["db"])).findMany();
+await assets.where((a) => a.metadata.jsonContains({ tier: "premium" })).findMany();
+await assets.where((a) => a.metadata.jsonHasKey("region")).findMany();
 ```
 
-Also available: `arrayContainedBy`, `jsonHasAnyKey`, and `jsonHasAllKeys`.
+The column surface also has `arrayContainedBy`, `jsonHasAnyKey`, and
+`jsonHasAllKeys`.
 
 ## Row locking
 
@@ -205,7 +206,7 @@ Also available: `arrayContainedBy`, `jsonHasAnyKey`, and `jsonHasAllKeys`.
 await db.transaction(async (tx) => {
   const rows = await tx
     .table("users", UserSchema)
-    .where({ status: "pending" })
+    .where((u) => u.status.eq("pending"))
     .for("update", { skipLocked: true })
     .take(10)
     .findMany();

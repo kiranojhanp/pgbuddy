@@ -115,8 +115,8 @@ synchronous and return pending/deferred queries.
 
 ```typescript
 const [rows, count] = await db.batch([
-  users.where({ status: "active" }).findMany(),
-  users.where({ status: "active" }).count(),
+  users.where((u) => u.status.eq("active")).findMany(),
+  users.where((u) => u.status.eq("active")).count(),
 ]);
 ```
 
@@ -236,24 +236,51 @@ Zod-only.
 
 ## Predicates
 
-Composable predicate helpers include comparison, null, `in`, LIKE, string
-pattern, between, and JSONB/array operators:
+Filters use typed row callbacks. Column methods cover comparison, null, `in`,
+boolean, between, string pattern, JSONB, and array operators:
 
+- `eq`, `ne`, `in`, `notIn`
+- `isNull`, `isNotNull`
+- `isTrue`, `isFalse`
+- `gt`, `gte`, `lt`, `lte`, `between`, `notBetween`
+- `like`, `ilike`, `contains`, `icontains`, `startsWith`, `endsWith`
 - `arrayContains`, `arrayContainedBy`, `arrayOverlaps`
 - `jsonContains`, `jsonHasKey`, `jsonHasAnyKey`, `jsonHasAllKeys`
 
-JSON/array predicates participate in normal `where` composition and column
-mapping.
+```typescript
+users.where((u) => u.status.eq("active"));
+users.where((u) => u.deleted_at.isNull());
+users.where((u) => u.active.isTrue());
+users.where((u) => u.id.in(ids));
+```
+
+Predicates compose with `.and()`, `.or()`, and `.not()`. Chains are
+same-direction: `.and()` chains only `AND`, `.or()` chains only `OR`, and mixed
+chains throw at runtime and fail at the type level. Group mixed logic explicitly
+with the variadic helpers from `pgbuddy`:
+
+```typescript
+import { or } from "pgbuddy";
+
+users.where((u) => or(u.name.icontains(q), u.email.icontains(q)));
+```
+
+The exported `and` / `or` helpers also accept join expressions. JSON/array
+predicates participate in normal `where` composition and column mapping.
 
 ## ZodTable\<S\>
 
 `ZodTable` is the default schema-backed table builder, with runtime validation built in:
 
 - `where` validates field names and values against the schema
-- `select` validates projected columns against the schema; `"*"` means every
-  schema column (never `SELECT *`), and results are returned in schema order
+- `select` accepts a selector callback that validates projected columns against
+  the schema; the deprecated column-list form validates projected column names;
+  `"*"` means every schema column (never `SELECT *`), and results are returned in
+  schema order
 - `omit` removes columns from that schema projection
-- `orderBy` validates sort columns and directions against the schema
+- `orderBy` accepts a selector returning columns or sort terms and validates them
+  against the schema; the deprecated `SortSpec[]` form validates columns and
+  directions
 - `create` / `createMany` validate input data
 - `update` validates partial updates
 
@@ -299,6 +326,10 @@ const rows = await users
 - `relation: "many"` returns an array; `"one"` returns a record or `null`.
 - `include` accepts a refinement callback or a declarative options object:
   `{ where, orderBy, take, select }`. `take` applies per parent row.
+- Relation refinements use the compact `RelationBuilder` shown above, which
+  keeps object equality, `SortSpec[]`, and column-list `select`. These forms are
+  intentionally supported for refinements; the main query surface uses selector
+  callbacks.
 - `withCount("posts")` adds `posts_count: number` to each row. It accepts a
   refinement: `withCount("posts", (posts) => posts.where({ published: true }))`
   counts matching rows only (order/take/select are ignored for counts).
@@ -307,14 +338,17 @@ const rows = await users
   `where` refinement and is a terminal query (`withAggregate(...).findMany()`).
 - `orderByRelated("posts", { aggregate, column?, direction, nulls? })` orders
   parent rows by a correlated aggregate over a direct or through relation.
-- `whereRelated("posts", (posts) => posts.where(...))` filters parents with
-  `EXISTS`; `whereMissing("posts")` uses `NOT EXISTS`; `whereEvery(...)` uses
-  `NOT EXISTS (... WHERE NOT (refinement))`. `whereEvery("posts")` without a
-  refinement is a no-op (vacuously true).
+- Filter parents by related rows with the canonical quantifiers:
+  `where((row) => row.posts.any((p) => ...))` lowers to `EXISTS`;
+  `row.posts.none((p) => ...)` lowers to `NOT EXISTS`;
+  `row.posts.all((p) => ...)` means "no row where the predicate is not true" and
+  uses `IS NOT TRUE`, so `NULL` fails.
+  `whereRelated`, `whereMissing`, and `whereEvery` are deprecated aliases.
+  `whereEvery("posts")` without a refinement is a no-op (vacuously true).
 - `localKey`/`foreignKey` accept arrays for composite keys.
 - Many-to-many relations use `through: { table, parentKey, relatedKey, targetKey? }`
-  instead of `foreignKey`. Through relations support includes, counts, and
-  `whereRelated`/`whereMissing`/`whereEvery`.
+  instead of `foreignKey`. Through relations support includes, counts, and the
+  `any`/`none`/`all` quantifiers.
 - Relation configs accept `columnMap` and `columnCodecs` for the related
   table; includes, counts, and relation filters honor them.
 - Child `relations` on a relation config are loaded recursively. The parent
@@ -327,8 +361,8 @@ const rows = await users
 - Count refinements ignore `orderBy`/`take`/`select`.
 - Computed fields compose with relations: `.selectExpr({...}).findMany()`
   and relation methods can follow `selectExpr`.
-- Narrow joins: `users.innerJoin("posts", PostSchema, on)` and `leftJoin`;
-  see the Joins section.
+- Joins use table objects: `users.innerJoin(posts, ({ users, posts }) => ...)`
+  and `leftJoin`; see the Joins section. String/schema joins are deprecated.
 - Nested relations are declared with a child `relations` map on the relation
   config and load automatically when the parent relation is included. Cyclic
   relation configs are rejected at table construction.
@@ -347,13 +381,35 @@ Mutations are `create`, `createMany`, `update`, and `delete`.
 
 ### Chainable query methods
 
-#### select(fields)
+#### select(selector)
 
 ```typescript
-select<K extends (keyof T)[]>(fields: K)
+select<TResult extends Record<string, RowColumn<T>>>(
+  selector: (row: RowProxy<T>) => TResult
+)
 ```
 
-Specify which columns to return. Applies to `find*`, `create`, `createMany`, `update`, and `delete`.
+Project specific columns with a typed selector. The callback returns an object of
+column references; each key becomes an output alias and the result is flat.
+Applies to the read side (`find*`).
+
+```typescript
+const rows = await users
+  .select((u) => ({ id: u.id, email: u.email, signedUp: u.created_at }))
+  .findMany();
+```
+
+The deprecated column-list form `select(["id", "email"])` remains for write
+`RETURNING` projections, where it still applies to `create`, `createMany`,
+`update`, and `delete`:
+
+```typescript
+const created = await users
+  .select(["id", "email"])
+  .create({ email, name });
+```
+
+`"*"` means every schema column, never `SELECT *`.
 
 #### omit(columns)
 
@@ -368,15 +424,39 @@ schema, so prefer `select` for inclusive subsets.
 const safeUsers = await users.omit(["password_hash"]).findMany();
 ```
 
-#### where(conditions)
+#### where(predicate)
 
 ```typescript
-where(conditions: WhereInput<T>)
+where(predicate: (row: RowProxy<T>) => AnyPredicate<T>)
+
+whereIf<V>(
+  value: V | undefined,
+  predicate: (row: RowProxy<T>, value: V) => AnyPredicate<T>
+)
 ```
 
-Filter results with field-value equality, an array of `WhereCondition`
-operators, or a composable `Predicate` from `eq`/`or`/`and`/... Repeated
-`.where()` calls are combined with `AND`.
+Filter results with a typed row callback. Repeated `.where()` calls are combined
+with `AND`. Column predicates chain with `.and()` / `.or()` (same-direction
+only); group mixed logic with the variadic `or(a.and(b), c)` helper. Null checks
+use `.isNull()` / `.isNotNull()`. Boolean columns are never bare predicates; use
+`.isTrue()` / `.isFalse()`.
+
+```typescript
+const rows = await users
+  .where((u) => u.status.eq("active"))
+  .where((u) => u.age.gte(18))
+  .findMany();
+
+users.whereIf(search, (u, value) => u.name.icontains(value));
+```
+
+`whereIf` skips only `undefined`; `0` and `""` still apply, and the callback
+receives the narrowed value.
+
+Deprecated: the object and `WhereCondition[]` overloads of
+`where(conditions: WhereInput<T>)`. The object equality form
+(`{ status: "active" }`) and the `WhereCondition[]` operator-array form still run
+but are not canonical; use the callback form above.
 
 #### whereUnique(where)
 
@@ -418,13 +498,26 @@ take(count: number)
 
 Limit the number of records returned. Throws `QueryError` if the value is invalid.
 
-#### orderBy(spec)
+#### orderBy(selector)
 
 ```typescript
-orderBy(spec: SortSpec<T>[])
+orderBy(
+  selector: (row: RowProxy<T>) =>
+    | RowColumn<T>
+    | readonly (RowColumn<T> | SortColumn<T>)[]
+)
 ```
 
-Sort results by one or more columns. Supports `nulls: "first" | "last"`.
+Sort results by one or more columns. Direction and null placement live on the
+column:
+
+```typescript
+users.orderBy((u) => [u.status, u.created_at.desc(), u.last_login.nullsLast()]);
+```
+
+Deprecated: `orderBy(spec: SortSpec<T>[])`. The array-of-specs form still runs.
+`orderByDescending`, `thenBy`, and `thenByDescending` remain compatibility
+aliases.
 
 #### orderByRaw(fragment)
 
@@ -635,70 +728,167 @@ Returns the number of matching records.
 
 Returns `true` when at least one record matches.
 
-#### groupBy(columns, aggregates)
+#### any(predicate?)
 
 ```typescript
-const rows = await users
-  .groupBy(["status"], {
-    count: sqlExpr<number>(sql`count(*)::int`),
-    total: sqlExpr<number>(sql`sum(amount)`),
-  })
-  .having(sql`count(*) > 1`)
-  .orderBy([{ column: "status", direction: "ASC" }])
+any(predicate?: (row: RowProxy<T>) => AnyPredicate<T>): Promise<boolean>
+```
+
+LINQ-style existence check. `any(predicate)` is shorthand for
+`.where(predicate).exists()`.
+
+#### all(predicate)
+
+```typescript
+all(predicate: (row: RowProxy<T>) => AnyPredicate<T>): Promise<boolean>
+```
+
+True when every row satisfies the predicate, and true on zero rows. SQL `NULL`
+does not satisfy the predicate.
+
+#### groupBy(selector)
+
+```typescript
+groupBy(selector: (row: RowProxy<T>) => RowColumn<T>)
+groupBy(selector: (row: RowProxy<T>) => Record<string, RowColumn<T>>)
+```
+
+Groups matching rows by one or more columns. Select once with the group proxy
+`g`, then filter and order the projected result `r`. `g.key` is the group key;
+aggregates are `g.count()`, `g.countBig()`, `g.countDistinct(...)`,
+`g.sum(...)`, `g.sumInt(...)`, `g.avg(...)`, `g.min(...)`, and `g.max(...)`.
+
+```typescript
+const rows = await orders
+  .groupBy((o) => o.status)
+  .select((g) => ({
+    status: g.key,
+    count: g.count(),
+    total: g.sum((o) => o.total_cents),
+  }))
+  .having((r) => r.count.gt(1))
+  .orderBy((r) => r.count.desc())
   .findMany();
 ```
 
-Groups matching rows and returns the group columns plus typed aggregate
-aliases. `having()` takes a raw SQL fragment because aggregate aliases are not
-addressable through the predicate builders. `where`, `orderBy`, `orderByRaw`,
-`skip`, and `take` compose on the grouped query; relations are not available.
-Cast aggregates such as `count(*)::int` when you want a JavaScript number.
+Composite keys use an object:
 
-#### aggregate(options)
+```typescript
+orders
+  .groupBy((o) => ({ status: o.status, region: o.region }))
+  .select((g) => ({
+    status: g.key.status,
+    region: g.key.region,
+    count: g.count(),
+  }));
+```
+
+`count()` returns `number` (cast to `int8`, rejected above
+`Number.MAX_SAFE_INTEGER`); `countBig()` returns `bigint`. `sum()` returns
+`string`; `sumInt()` returns `bigint` for integer/bigint schemas and `bigint |
+null` for nullable columns. `avg()` returns `string`; `min` / `max` keep the
+column type. `bigint` does not survive `JSON.stringify`.
+
+`groupByExpr(expressions, aggregates)` remains available for grouping by SQL
+expressions. Relations are not available on grouped queries.
+
+Deprecated: `groupBy(columns, aggregates)` with SQL-expression aggregate aliases
+still runs, including its `having(fragment | conditions)`, `where`, `whereRaw`,
+`orderBy(spec)`, `orderByRaw`, `skip`, and `take` builder methods. The pre-select
+`having()` / `orderBy()` form with the `g` proxy also still runs. Use the
+select-first form above.
+
+#### aggregate(selector)
+
+```typescript
+aggregate<TResult extends Record<string, unknown>>(
+  selector: (a: WholeAggregateProxy<T>) => TResult
+): Promise<WholeAggregateValues<TResult>>
+```
+
+Computes whole-table aggregates with the same aggregate surface as grouped
+queries. The proxy `a` exposes `count`, `countBig`, `countDistinct`, `sum`,
+`sumInt`, `avg`, `min`, and `max`.
+
+```typescript
+const stats = await users.aggregate((a) => ({
+  count: a.count(),
+  totalAge: a.sumInt((u) => u.age),
+  averageAge: a.avg((u) => u.age),
+}));
+// count: number
+// totalAge: bigint | null
+// averageAge: string | null
+```
+
+All column aggregates are nullable over zero rows; counts are not. For grouped
+aggregates use `groupBy()`/`select()`/`having()`; use `db.sql` for advanced
+grouping such as `FILTER`, `ROLLUP`, or `CUBE`.
+
+Deprecated: `aggregate(options)` with column lists:
 
 ```typescript
 aggregate({
   count?: boolean;
-  countDistinct?: string[];
-  sum?: string[];
-  avg?: string[];
-  min?: string[];
-  max?: string[];
+  countDistinct?: readonly (keyof T & string)[];
+  sum?: readonly (keyof T & string)[];
+  sumInt?: readonly (keyof T & string)[];
+  avg?: readonly (keyof T & string)[];
+  min?: readonly (keyof T & string)[];
+  max?: readonly (keyof T & string)[];
 })
 ```
 
-Returns `{ count?, countDistinct: {...}, sum: {...}, avg: {...}, min: {...}, max: {...} }`.
-For grouped aggregates use `groupBy()`/`having()`; use `db.sql` for advanced
-grouping such as `FILTER`, `ROLLUP`, or `CUBE`.
+The options-object form still runs.
 
 ### Joins
 
+Join callbacks receive one destructured scope object. Table names are the default
+aliases:
+
 ```typescript
 const rows = await users
-  .innerJoin("posts", PostSchema, sql`"posts"."user_id" = "users"."id"`)
-  .leftJoin("comments", CommentSchema, sql`"comments"."post_id" = "posts"."id"`)
+  .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .leftJoin(comments, ({ posts, comments }) => comments.post_id.eq(posts.id))
   .findMany();
 // Array<User & { posts: Post; comments: Comment | null }>
 ```
 
-Each right row is nested under its join name. `innerJoin` rows are required;
-`leftJoin` rows are `{...} | null`. Joins can be chained. Use `alias` to join
-the same table more than once:
+`innerJoin`, `leftJoin`, `rightJoin`, and `fullJoin` are supported.
+`innerJoin` rows are required; `leftJoin` right rows are `{ ... } | null`.
+Joins can be chained, and later callbacks see every alias in scope. Compound
+conditions use `and(...)` / `or(...)`; raw conditions use the standalone
+`joinSql` tag.
+
+Self-joins and duplicate table names require `.as()`:
 
 ```typescript
-await users.innerJoin("manager", UserSchema, sql`"manager"."id" = "users"."id"`, {
-  table: "users",
-  alias: "manager",
-});
+await users.leftJoin(users.as("manager"), ({ users, manager }) =>
+  users.manager_id.eq(manager.id)
+);
 ```
 
-The alias defaults to the join name, and the table defaults to the join name.
-A right-side alias must differ from the left table name and from other join
-aliases. Join options accept `columnMap` and `columnCodecs` for the right
-table; they apply to selected right-side columns. Right-side columns come from the Zod schema. Because tables can share
-column names, use `whereRaw`/`orderByRaw` with qualified columns for filters or
-ordering. `on` is a trusted SQL fragment. Narrow joins are supported; a general
-join tree is not.
+Omitting `.as()` for a self-join is a type error and a runtime error. Joined-scope
+`where`, `orderBy`, and `select` use the same scope object:
+
+```typescript
+const projected = await users
+  .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .where(({ posts }) => posts.published.isTrue())
+  .orderBy(({ posts }) => posts.created_at.desc())
+  .select(({ users, posts }) => ({ userId: users.id, title: posts.title }))
+  .findMany();
+// Array<{ userId: number; title: string }>
+```
+
+`findMany()` without `select` returns the nested join shape; `select` returns a
+flat projection. Join options accept `columnMap` and `columnCodecs` for the right
+table; they apply to selected right-side columns. `on` predicates and `joinSql`
+are developer input. A general join tree is not supported; use `db.sql`.
+
+Deprecated: the string/schema join overloads
+(`innerJoin("posts", PostSchema, on, options?)`). They still run but are not
+canonical.
 
 ### Mutations
 
@@ -796,6 +986,9 @@ Delete records matching `where` and return the deleted rows (respects
 
 ### WhereCondition\<T\>
 
+Deprecated: use the callback form
+`where((u) => u.status.eq("active").and(u.age.gte(18)))` instead.
+
 ```typescript
 type WhereCondition<T> = {
   field: keyof T;
@@ -831,6 +1024,9 @@ type LikePattern = "startsWith" | "endsWith" | "contains" | "exact";
 ```
 
 ### SortSpec\<T\>
+
+Deprecated: direction now lives on the column, as in
+`orderBy((u) => [u.status, u.created_at.desc()])`.
 
 ```typescript
 interface SortSpec<T> {

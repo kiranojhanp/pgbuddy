@@ -5,65 +5,90 @@ These examples assume a table is already set up. See the
 The schema used here has fields: `id`, `name`, `email`, `status`, `age`,
 `last_login`, `deleted_at`, `created_at`.
 
+The canonical callback names are `u` for a source row, `g` for a group proxy,
+and `r` for a projected result.
+
 ## Basic queries
 
 ```typescript
-const users = await userTable.where({ status: "active" }).findMany();
+const users = await userTable
+  .where((u) => u.status.eq("active"))
+  .findMany();
 
 const selected = await userTable
-  .select(["id", "name", "email"])
-  .where({ status: "active" })
+  .where((u) => u.status.eq("active"))
+  .orderBy((u) => u.created_at.desc())
+  .select((u) => ({ id: u.id, name: u.name, email: u.email }))
   .findMany();
 ```
 
-With a Zod schema, `select(["*"])` expands to every schema column — never
-`SELECT *`.
+`select(["*"])` still expands to every schema column for compatibility, but the
+selector form is canonical.
 
 ## Filtering
 
-### Object conditions
+### Equality
 
 ```typescript
 const users = await userTable
-  .where({ status: "active", deleted_at: null })
+  .where((u) => u.status.eq("active"))
+  .where((u) => u.deleted_at.isNull())
   .findMany();
 ```
 
-### Operator conditions
+Repeated `.where()` calls combine with `AND`.
+
+### Comparisons and ranges
 
 ```typescript
 const users = await userTable
-  .where([
-    { field: "age", operator: ">=", value: 18 },
-    { field: "status", operator: "=", value: "active" },
-    { field: "last_login", operator: ">", value: lastMonth },
-  ])
+  .where((u) => u.age.gte(18))
+  .where((u) => u.status.eq("active"))
+  .where((u) => u.last_login.gt(lastMonth))
   .findMany();
 ```
+
+Column methods: `eq`, `ne`, `in`, `notIn`, `isNull`, `isNotNull`, `isTrue`,
+`isFalse`, `gt`, `gte`, `lt`, `lte`, `between`, `notBetween`, `like`, `ilike`,
+`contains`, `icontains`, `startsWith`, `endsWith`, array operators, and JSONB
+operators.
 
 ### Composable predicates
 
-Predicates compose and compile to parameterized SQL:
+`.and()` chains only `AND`; `.or()` chains only `OR`. Mixed chains throw. Group
+mixed logic explicitly with `or(a.and(b), c)`.
 
 ```typescript
-import { and, contains, eq, isNull, not, or } from "pgbuddy";
+import { or } from "pgbuddy";
 
 const users = await userTable
-  .where(or(eq("status", "active"), eq("status", "pending")))
-  .where(not(eq("email", "blocked@example.com")))
-  .where(contains("name", "ali"))
-  .where(isNull("deleted_at"))
+  .where((u) => u.status.eq("active").and(u.age.gte(18)))
+  .where((u) => or(u.email.icontains("ada"), u.name.icontains("ada")))
   .findMany();
 ```
 
-- Comparisons: `eq`, `ne`, `gt`, `gte`, `lt`, `lte`
-- Sets: `inArray`, `notInArray`
-- NULL: `isNull`, `isNotNull`
-- Patterns: `like`, `ilike`; `contains`, `startsWith`, `endsWith` escape wildcards
-- Ranges: `between`, `notBetween`
-- Boolean: `and`, `or`, `not`
+### Optional filters
 
-Repeated `.where()` calls are combined with `AND`.
+`whereIf()` skips only `undefined`. `0` and `""` still apply, and the callback
+receives the narrowed value.
+
+```typescript
+const users = await userTable
+  .where((u) => u.status.eq("active"))
+  .whereIf(search, (u, value) => u.name.icontains(value))
+  .whereIf(minAge, (u, value) => u.age.gte(value))
+  .findMany();
+```
+
+### Booleans
+
+Boolean columns are never bare predicates. Use `.isTrue()` / `.isFalse()`;
+`.eq(true)` / `.eq(false)` and `.not()` remain available.
+
+```typescript
+await userTable.where((u) => u.active.isTrue()).findMany();
+await userTable.where((u) => u.active.isFalse()).findMany();
+```
 
 ### Raw conditions
 
@@ -77,23 +102,26 @@ const users = await userTable
 
 ## Sorting
 
+Direction lives on the column:
+
 ```typescript
 const users = await userTable
-  .orderBy([
-    { column: "status", direction: "ASC" },
-    { column: "created_at", direction: "DESC", nulls: "last" },
-  ])
+  .orderBy((u) => [u.status, u.created_at.desc(), u.last_login.nullsLast()])
   .findMany();
 ```
 
-`orderByRaw` adds an expression and combines with `orderBy`:
+`orderByDescending`, `thenBy`, and `thenByDescending` remain as compatibility
+aliases. `orderByRaw` adds an expression and combines with the selector form:
 
 ```typescript
 await userTable
-  .orderBy([{ column: "status", direction: "ASC" }])
+  .orderBy((u) => u.status)
   .orderByRaw(sql`lower(name) ASC`)
   .findMany();
 ```
+
+For ungrouped queries, `orderBy` comes before `select` because it sorts source
+columns, which may not be projected.
 
 ## Pagination
 
@@ -110,7 +138,7 @@ client/table to bound every `findMany`.
 
 ```typescript
 const page = await userTable
-  .orderBy([{ column: "id", direction: "ASC" }])
+  .orderBy((u) => u.id)
   .cursor({ id: lastId })
   .take(20)
   .findMany();
@@ -120,10 +148,7 @@ Composite cursors follow the leading `orderBy` columns:
 
 ```typescript
 const next = await userTable
-  .orderBy([
-    { column: "status", direction: "ASC" },
-    { column: "id", direction: "ASC" },
-  ])
+  .orderBy((u) => [u.status, u.id])
   .cursor({ status: "active", id: lastId })
   .take(20)
   .findMany();
@@ -132,14 +157,14 @@ const next = await userTable
 ## DISTINCT
 
 ```typescript
-const statuses = await userTable.select(["status"]).distinct().findMany();
+const statuses = await userTable
+  .select((u) => ({ status: u.status }))
+  .distinct()
+  .findMany();
 
 const latestPerStatus = await userTable
   .distinctOn(["status"])
-  .orderBy([
-    { column: "status", direction: "ASC" },
-    { column: "created_at", direction: "DESC" },
-  ])
+  .orderBy((u) => [u.status, u.created_at.desc()])
   .findMany();
 ```
 
@@ -147,7 +172,7 @@ const latestPerStatus = await userTable
 
 ```typescript
 const uniqueDomains = await userTable
-  .select(["email"])
+  .select((u) => ({ email: u.email }))
   .distinctOnExpr([sql`lower(split_part(email, '@', 2))`])
   .orderByRaw(sql`lower(split_part(email, '@', 2)), id`)
   .findMany();
@@ -159,7 +184,7 @@ const uniqueDomains = await userTable
 import { sqlExpr } from "pgbuddy";
 
 const users = await userTable
-  .where({ status: "active" })
+  .where((u) => u.status.eq("active"))
   .selectExpr({ lowerEmail: sqlExpr<string>(sql`lower(email)`) })
   .findMany();
 ```
@@ -170,34 +195,68 @@ work with `findFirst`/`findUnique`/`find*OrThrow`, and on writes via
 
 ## Grouped aggregates
 
+Select first, then filter and order projected names:
+
 ```typescript
 const rows = await userTable
-  .where({ status: "active" })
-  .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
-  .having(sql`count(*) > 1`)
-  .orderBy([{ column: "status", direction: "ASC" }])
+  .where((u) => u.status.eq("active"))
+  .groupBy((u) => u.status)
+  .select((g) => ({
+    status: g.key,
+    count: g.count(),
+    totalAge: g.sum((u) => u.age),
+    totalAgeInt: g.sumInt((u) => u.age),
+  }))
+  .having((r) => r.count.gt(1))
+  .orderBy((r) => r.status)
   .findMany();
 ```
 
-`having` is raw SQL. Cast aggregates like `count(*)::int` for JavaScript
-numbers. Relations are not available on grouped results.
+`having` / `orderBy` refer to projected names. The pre-select `g` form is
+deprecated. `sum()` returns `string`; `sumInt()` returns `bigint` and rejects
+non-integer schemas while building the query. Relations are not available on
+grouped results.
+
+Whole-table aggregates use the same projection shape:
+
+```typescript
+const stats = await userTable
+  .where((u) => u.status.eq("active"))
+  .aggregate((a) => ({
+    count: a.count(),
+    totalAge: a.sumInt((u) => u.age),
+    averageAge: a.avg((u) => u.age),
+  }));
+```
 
 ## Joins
 
+Join callbacks take one destructured scope. Table names are the default aliases;
+use `.as()` for self-joins and duplicate names.
+
 ```typescript
-const rows = await db
-  .table<User>("users")
-  .innerJoin("posts", {
-    columns: ["id", "user_id", "title"],
-    on: sql`"posts"."user_id" = "users"."id"`,
-  })
-  .whereRaw(sql`"users"."status" = 'active'`)
+const rows = await users
+  .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .where(({ posts }) => posts.published.isTrue())
+  .orderBy(({ posts }) => posts.createdAt.desc())
   .findMany();
+// Array<User & { posts: Post }>
 ```
 
-The right row is nested under the join name. `leftJoin` returns `{...} | null`.
-With a Zod table, pass the right schema instead of `columns`. Multiple joins and
-aliases are not modeled yet.
+`findMany()` without `select` returns the nested join shape. `select` returns a
+flat projection:
+
+```typescript
+const projected = await users
+  .leftJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .select(({ users, posts }) => ({ userId: users.id, title: posts.title }))
+  .findMany();
+// Array<{ userId: number; title: string | null }>
+```
+
+`innerJoin`, `leftJoin`, `rightJoin`, and `fullJoin` are supported. Compound
+conditions use `and()` / `or()`; raw conditions use the standalone `joinSql`
+tag. A general join tree is not supported; use `db.sql` for that.
 
 ## Row locking
 
@@ -205,7 +264,7 @@ aliases are not modeled yet.
 await db.transaction(async (tx) => {
   const rows = await tx
     .table("jobs", JobSchema)
-    .where({ status: "pending" })
+    .where((j) => j.status.eq("pending"))
     .for("update", { skipLocked: true })
     .take(10)
     .findMany();

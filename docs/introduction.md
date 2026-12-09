@@ -74,10 +74,13 @@ intentionally not supported.
 
 ### Using the chainable API
 
+Callbacks use `u` for a source row, `g` for a group proxy, and `r` for a
+projected result.
+
 ```typescript
 const activeUsers = await users
-  .where({ status: "active" })
-  .orderBy([{ column: "created_at", direction: "DESC" }])
+  .where((u) => u.status.eq("active"))
+  .orderBy((u) => u.created_at.desc())
   .take(20)
   .findMany();
 ```

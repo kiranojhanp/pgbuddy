@@ -14,22 +14,16 @@ CREATE INDEX users_active_idx ON users (id) WHERE deleted_at IS NULL;
 ## A small app-level scope
 
 ```ts
-import { isNull, sqlExpr } from "pgbuddy";
-
 const users = db.table("users", UserSchema);
 
-export const activeUsers = () => users.where(isNull("deleted_at"));
+export const activeUsers = () => users.where((u) => u.deleted_at.isNull());
 
 export async function softDeleteUser(id: number) {
-  return users
-    .where({ id })
-    .update({ deleted_at: new Date() });
+  return users.where((u) => u.id.eq(id)).update({ deleted_at: new Date() });
 }
 
 export async function restoreUser(id: number) {
-  return users
-    .where({ id })
-    .update({ deleted_at: null });
+  return users.where((u) => u.id.eq(id)).update({ deleted_at: null });
 }
 ```
 
@@ -49,8 +43,8 @@ CREATE UNIQUE INDEX users_email_active_key
 
 Then `upsert` conflict targets must match that index semantics; a partial index
 cannot be used as a plain `ON CONFLICT (email)` target. For app-level
-find-or-create, query `activeUsers().where({ email })` first and handle the
-deleted row explicitly.
+find-or-create, query `activeUsers().where((u) => u.email.eq(email))` first and
+handle the deleted row explicitly.
 
 ## Hard delete
 

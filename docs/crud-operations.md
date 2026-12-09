@@ -97,13 +97,16 @@ const user = await userTable
   .create({ name: "John Doe", email: "john@example.com" });
 ```
 
+The column-list `select` form remains for write `RETURNING` projections; the
+selector form is canonical for reads.
+
 ## Update
 
 ### Basic update
 
 ```typescript
 const [updatedUser] = await userTable
-  .where({ id: 1 })
+  .where((u) => u.id.eq(1))
   .update({ status: "active" });
 ```
 
@@ -113,7 +116,7 @@ const [updatedUser] = await userTable
 
 ```typescript
 const [updated] = await userTable
-  .where({ id: 1 })
+  .where((u) => u.id.eq(1))
   .update({ views: sql`views + 1`, updated_at: sql`now()` });
 ```
 
@@ -121,7 +124,7 @@ const [updated] = await userTable
 
 ```typescript
 const [updated] = await userTable
-  .where({ id: 1 })
+  .where((u) => u.id.eq(1))
   .update(
     { status: "inactive" },
     { computed: { upper: sqlExpr<string>(sql`upper(status)`) } }
@@ -129,14 +132,14 @@ const [updated] = await userTable
 
 // Return the affected-row count instead of rows
 const count = await userTable
-  .where({ status: "inactive" })
+  .where((u) => u.status.eq("inactive"))
   .update({ status: "active" }, { returning: false });
 ```
 
 `undefined` values are omitted, which makes conditional payloads safe:
 
 ```typescript
-await userTable.where({ id }).update({
+await userTable.where((u) => u.id.eq(id)).update({
   name: maybeName,
   status: maybeStatus,
 });
@@ -146,7 +149,7 @@ await userTable.where({ id }).update({
 
 ```typescript
 const updated = await userTable
-  .where({ id: 1 })
+  .where((u) => u.id.eq(1))
   .select(["id", "status", "updated_at"])
   .update({ status: "inactive" });
 ```
@@ -156,18 +159,18 @@ const updated = await userTable
 ### Basic delete
 
 ```typescript
-const [deletedUser] = await userTable.where({ id: 1 }).delete();
+const [deletedUser] = await userTable.where((u) => u.id.eq(1)).delete();
 ```
 
 ### Computed fields and counts
 
 ```typescript
 const [deleted] = await userTable
-  .where({ id: 1 })
+  .where((u) => u.id.eq(1))
   .delete({ computed: { lower: sqlExpr<string>(sql`lower(email)`) } });
 
 const count = await userTable
-  .where({ status: "inactive" })
+  .where((u) => u.status.eq("inactive"))
   .delete({ returning: false });
 ```
 
@@ -175,7 +178,7 @@ const count = await userTable
 
 ```typescript
 const deleted = await userTable
-  .where({ id: 1 })
+  .where((u) => u.id.eq(1))
   .select(["id", "email"])
   .delete();
 ```
@@ -188,7 +191,7 @@ Lock selected rows inside a transaction:
 await db.transaction(async (tx) => {
   const rows = await tx
     .table("jobs", JobSchema)
-    .where({ status: "pending" })
+    .where((u) => u.status.eq("pending"))
     .for("update", { skipLocked: true })
     .take(10)
     .findMany();

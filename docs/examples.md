@@ -5,14 +5,7 @@ These examples assume `db` is a `PgBuddyClient` instance. See the [Introduction]
 ```typescript
 import postgres from 'postgres';
 import { z } from 'zod';
-import {
-  arrayContains,
-  contains,
-  jsonContains,
-  PgBuddyClient,
-  sqlExpr,
-  type WhereCondition,
-} from 'pgbuddy';
+import { eq, PgBuddyClient } from 'pgbuddy';
 
 const sql = postgres(process.env.DATABASE_URL!);
 const db = new PgBuddyClient(sql);
@@ -39,6 +32,7 @@ const userTable = db.table('users', UserSchema);
 async function createUser(
   userData: Omit<UserInput, 'id' | 'created_at' | 'updated_at'>
 ) {
+  // Column lists are only for write-side RETURNING projections.
   return userTable.select(['id', 'email']).create(userData);
 }
 
@@ -47,17 +41,14 @@ async function deactivateInactiveUsers(daysInactive: number) {
   cutoffDate.setDate(cutoffDate.getDate() - daysInactive);
 
   return userTable
-    .where([
-      { field: 'last_login', operator: '<', value: cutoffDate },
-      { field: 'status', operator: '=', value: 'active' }
-    ])
+    .where((u) => u.last_login.lt(cutoffDate).and(u.status.eq('active')))
     .update({ status: 'inactive' });
 }
 
 async function searchUsers(query: string) {
   return userTable
-    .where(contains('name', query))
-    .orderBy([{ column: 'name', direction: 'ASC' }])
+    .where((u) => u.name.contains(query))
+    .orderBy((u) => u.name)
     .findMany();
 }
 ```
@@ -91,7 +82,7 @@ async function createDraft(authorId: number, title: string, content: string) {
 
 async function publishPost(postId: number) {
   return postTable
-    .where({ id: postId })
+    .where((u) => u.id.eq(postId))
     .update({
       status: 'published',
       publish_date: new Date()
@@ -100,8 +91,8 @@ async function publishPost(postId: number) {
 
 async function getPublishedPosts(page: number, pageSize: number) {
   return postTable
-    .where({ status: 'published' })
-    .orderBy([{ column: 'publish_date', direction: 'DESC' }])
+    .where((u) => u.status.eq('published'))
+    .orderBy((u) => u.publish_date.desc())
     .take(pageSize)
     .skip((page - 1) * pageSize)
     .findMany();
@@ -109,8 +100,8 @@ async function getPublishedPosts(page: number, pageSize: number) {
 
 async function getPublishedPostsPage(page: number, pageSize: number) {
   const { rows, total } = await postTable
-    .where({ status: 'published' })
-    .orderBy([{ column: 'publish_date', direction: 'DESC' }])
+    .where((u) => u.status.eq('published'))
+    .orderBy((u) => u.publish_date.desc())
     .take(pageSize)
     .skip((page - 1) * pageSize)
     .findManyAndCount();
@@ -126,7 +117,7 @@ async function getPublishedPostsPage(page: number, pageSize: number) {
 
 async function getPost(id: number) {
   const findPost = postTable
-    .where({ id: db.param<number>('id') })
+    .where((u) => u.id.eq(db.param<number>('id')))
     .prepareParams<{ id: number }>();
 
   return findPost({ id });
@@ -134,8 +125,8 @@ async function getPost(id: number) {
 
 async function getAuthorDashboard(authorId: number) {
   return db.batch([
-    postTable.where({ author_id: authorId }).findMany(),
-    postTable.where({ author_id: authorId }).count(),
+    postTable.where((u) => u.author_id.eq(authorId)).findMany(),
+    postTable.where((u) => u.author_id.eq(authorId)).count(),
   ]);
 }
 
@@ -144,7 +135,7 @@ async function streamPublishedPosts() {
   const batches: Array<Array<Post>> = [];
 
   for await (const batch of postTable
-    .where({ status: 'published' })
+    .where((u) => u.status.eq('published'))
     .signal(controller.signal)
     .stream(100)) {
     batches.push(batch);
@@ -154,7 +145,7 @@ async function streamPublishedPosts() {
 }
 
 async function explainPublishedQuery() {
-  return postTable.where({ status: 'published' }).explain({
+  return postTable.where((u) => u.status.eq('published')).explain({
     analyze: false,
     format: 'text',
   });
@@ -191,7 +182,7 @@ async function createOrder(customerId: number, amount: number, shippingAddress: 
 
 async function updateOrderStatus(orderId: number, status: Order['status'], trackingNumber?: string) {
   return orderTable
-    .where({ id: orderId })
+    .where((o) => o.id.eq(orderId))
     .update({
       status,
       tracking_number: trackingNumber || null,
@@ -200,24 +191,17 @@ async function updateOrderStatus(orderId: number, status: Order['status'], track
 }
 
 async function getCustomerOrders(customerId: number, status?: Order['status']) {
-  const conditions: Array<WhereCondition<Order>> = [
-    { field: 'customer_id', operator: '=', value: customerId }
-  ];
-
-  if (status) {
-    conditions.push({ field: 'status', operator: '=', value: status });
-  }
-
   return orderTable
-    .where(conditions)
-    .orderBy([{ column: 'created_at', direction: 'DESC' }])
+    .where((o) => o.customer_id.eq(customerId))
+    .whereIf(status, (o, value) => o.status.eq(value))
+    .orderBy((o) => o.created_at.desc())
     .findMany();
 }
 
 async function getPendingShipments() {
   return orderTable
-    .where({ status: 'processing' })
-    .orderBy([{ column: 'created_at', direction: 'ASC' }])
+    .where((o) => o.status.eq('processing'))
+    .orderBy((o) => o.created_at)
     .findMany();
 }
 ```
@@ -242,7 +226,7 @@ const productTable = db.table('products', ProductSchema);
 
 async function updateStock(productId: number, quantity: number) {
   return productTable
-    .where({ id: productId })
+    .where((u) => u.id.eq(productId))
     .update({
       stock_quantity: quantity,
       last_restock_date: new Date()
@@ -252,21 +236,14 @@ async function updateStock(productId: number, quantity: number) {
 async function getLowStockProducts() {
   return productTable
     .whereRaw(sql`stock_quantity <= low_stock_threshold`)
-    .orderBy([{ column: 'stock_quantity', direction: 'ASC' }])
+    .orderBy((u) => u.stock_quantity)
     .findMany();
 }
 
 async function searchProducts(query: string) {
   return productTable
-    .where([
-      {
-        field: 'name',
-        operator: 'ILIKE',
-        value: query,
-        pattern: 'contains'
-      }
-    ])
-    .orderBy([{ column: 'name', direction: 'ASC' }])
+    .where((u) => u.name.icontains(query))
+    .orderBy((u) => u.name)
     .findMany();
 }
 ```
@@ -304,8 +281,8 @@ async function logEvent(
 
 async function getPremiumEvents() {
   return eventLogTable
-    .where(jsonContains('metadata', { tier: 'premium' }))
-    .orderBy([{ column: 'timestamp', direction: 'DESC' }])
+    .where((u) => u.metadata.jsonContains({ tier: 'premium' }))
+    .orderBy((u) => u.timestamp.desc())
     .findMany();
 }
 
@@ -314,24 +291,15 @@ async function getRecentErrors(hours: number = 24) {
   cutoff.setHours(cutoff.getHours() - hours);
 
   return eventLogTable
-    .where([
-      { field: 'severity', operator: '=', value: 'error' },
-      { field: 'timestamp', operator: '>', value: cutoff }
-    ])
-    .orderBy([{ column: 'timestamp', direction: 'DESC' }])
+    .where((u) => u.severity.eq('error').and(u.timestamp.gt(cutoff)))
+    .orderBy((u) => u.timestamp.desc())
     .findMany();
 }
 
 async function getEventStats(startDate: Date, endDate: Date) {
   return eventLogTable
-    .where([
-      { field: 'timestamp', operator: '>=', value: startDate },
-      { field: 'timestamp', operator: '<=', value: endDate }
-    ])
-    .orderBy([
-      { column: 'event_type', direction: 'ASC' },
-      { column: 'severity', direction: 'ASC' }
-    ])
+    .where((u) => u.timestamp.gte(startDate).and(u.timestamp.lte(endDate)))
+    .orderBy((u) => [u.event_type, u.severity])
     .findMany();
 }
 ```
@@ -348,11 +316,11 @@ const AssetSchema = z.object({
 const assets = db.table('assets', AssetSchema);
 
 async function getTaggedAssets(tag: string) {
-  return assets.where(arrayContains('tags', [tag])).findMany();
+  return assets.where((u) => u.tags.arrayContains([tag])).findMany();
 }
 
 async function getPremiumAssets() {
-  return assets.where(jsonContains('metadata', { tier: 'premium' })).findMany();
+  return assets.where((u) => u.metadata.jsonContains({ tier: 'premium' })).findMany();
 }
 ```
 
@@ -379,23 +347,25 @@ const users = db.table('users', UserSchema, {
   },
 });
 
-// Filtered, counted, and joined
+// Relation refinements use the compact RelationBuilder.
 const authors = await users
-  .include('posts', { where: { published: true }, take: 3 })
-  .withCount('posts', (posts) => posts.where({ published: true }))
+  .include('posts', (posts) => posts.where(eq('published', true)).take(3))
+  .withCount('posts', (posts) => posts.where(eq('published', true)))
   .findMany();
 
 // Narrow join with a typed nested row
+const posts = db.table('posts', PostSchema);
+
 const rows = await users
-  .innerJoin('posts', PostSchema, sql`"posts"."user_id" = "users"."id"`)
-  .whereRaw(sql`"posts"."published" = true`)
+  .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
+  .where(({ posts }) => posts.published.isTrue())
   .findMany();
 
 // Grouped aggregate
-const perAuthor = await db
-  .table('posts', PostSchema)
-  .groupBy(['user_id'], { count: sqlExpr<number>(sql`count(*)::int`) })
-  .having(sql`count(*) > 1`)
+const perAuthor = await posts
+  .groupBy((p) => p.user_id)
+  .select((g) => ({ user_id: g.key, count: g.count() }))
+  .having((r) => r.count.gt(1))
   .findMany();
 ```
 

@@ -4,8 +4,8 @@ pgbuddy provides the SQL primitive, not the HTTP/table UX:
 
 ```ts
 const { rows, total } = await users
-  .where({ status: "active" })
-  .orderBy([{ column: "created_at", direction: "DESC" }])
+  .where((u) => u.status.eq("active"))
+  .orderBy((u) => u.created_at.desc())
   .skip(offset)
   .take(pageSize)
   .findManyAndCount();
@@ -32,25 +32,23 @@ const UserListQuery = z.object({
   status: z.enum(["active", "inactive", "banned"]).optional(),
 });
 
-const userSortColumns = {
-  created_at: "created_at",
-  full_name: "full_name",
-  email: "email",
-} as const;
-
 export async function listUsers(db: PgBuddyClient, input: unknown) {
   const query = UserListQuery.parse(input);
   const offset = (query.page - 1) * query.pageSize;
 
   const { rows, total } = await db
     .table("users", UserSchema)
-    .where(query.status ? { status: query.status } : {})
-    .orderBy([
-      {
-        column: userSortColumns[query.sort],
-        direction: query.direction === "asc" ? "ASC" : "DESC",
-      },
-    ])
+    .whereIf(query.status, (u, status) => u.status.eq(status))
+    .orderBy((u) => {
+      const column =
+        query.sort === "email"
+          ? u.email
+          : query.sort === "full_name"
+            ? u.full_name
+            : u.created_at;
+
+      return query.direction === "asc" ? column.asc() : column.desc();
+    })
     .skip(offset)
     .take(query.pageSize)
     .findManyAndCount();
@@ -71,8 +69,8 @@ export async function listUsers(db: PgBuddyClient, input: unknown) {
 }
 ```
 
-The sort and status maps are deliberately explicit. Do not pass arbitrary
-query-string values into `orderBy` or `where`.
+The sort switch and status filter are deliberately explicit. Do not pass
+arbitrary query-string values into `orderBy` or `where`.
 
 ## Infinite queries
 
@@ -80,12 +78,12 @@ Keyset pagination is the right fit for infinite scrolling:
 
 ```ts
 const first = await users
-  .orderBy([{ column: "id", direction: "ASC" }])
+  .orderBy((u) => u.id)
   .take(20)
   .findManyInfinite();
 
 const next = await users
-  .orderBy([{ column: "id", direction: "ASC" }])
+  .orderBy((u) => u.id)
   .cursor(first.nextCursor!)
   .take(20)
   .findManyInfinite();
@@ -111,7 +109,7 @@ row as the cursor:
 
 ```ts
 const older = await users
-  .orderBy([{ column: "id", direction: "ASC" }])
+  .orderBy((u) => u.id)
   .cursor(firstVisibleId)
   .take(20)
   .findManyInfinite({ direction: "backward" });

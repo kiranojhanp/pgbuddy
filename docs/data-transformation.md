@@ -114,6 +114,6 @@ const UserProfileSchema = z.object({
 const userProfileTable = db.table('user_profiles', UserProfileSchema);
 
 const pgBuddyQuery = async () => {
-  return userProfileTable.where({ userId: 1 }).findFirst();
+  return userProfileTable.where((u) => u.userId.eq(1)).findFirst();
 };
 ```

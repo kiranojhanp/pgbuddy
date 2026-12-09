@@ -9,11 +9,11 @@ scope function, not by trusting each query.
 const orders = db.table("orders", OrderSchema);
 
 export function tenantOrders(tenantId: string) {
-  return orders.where({ tenant_id: tenantId });
+  return orders.where((o) => o.tenant_id.eq(tenantId));
 }
 
 // Every read/write goes through the scope.
-await tenantOrders(tenantId).where({ status: "paid" }).findMany();
+await tenantOrders(tenantId).where((o) => o.status.eq("paid")).findMany();
 ```
 
 Never accept `tenant_id` from an untrusted request body as the only filter;
@@ -37,7 +37,7 @@ Set the setting inside the same transaction as the queries:
 await db.transaction(async (tx) => {
   await tx.sql`SELECT set_config('app.tenant_id', ${tenantId}, true)`;
 
-  return tx.table("orders", OrderSchema).where({ status: "paid" }).findMany();
+  return tx.table("orders", OrderSchema).where((o) => o.status.eq("paid")).findMany();
 });
 ```
 
