@@ -7,7 +7,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kiranojhanp/pgbuddy/blob/master/LICENSE)
 [![postgres.js v4](https://img.shields.io/badge/postgres.js-%5E4.0.0-336791?logo=postgresql&logoColor=white)](https://github.com/porsager/postgres)
 
-[Cheat sheet](#cheat-sheet) · [Quick start](#quick-start) · [Why PgBuddy](#why-pgbuddy) · [API at a glance](#api-at-a-glance) · [Documentation](#documentation) · [AI agents](#ai-agents)
+[Cheat sheet](#cheat-sheet) · [Quick start](#quick-start) · [Why PgBuddy](#why-pgbuddy) · [Documentation](#documentation) · [AI agents](#ai-agents)
 
 </div>
 
@@ -61,8 +61,8 @@ bun add pgbuddy postgres zod
 ## Cheat sheet
 
 `u` is a source row, `g` is a group proxy, `r` is a projected result, and `a` is a
-whole-table aggregate proxy. The
-parameter name tells you which row shape a callback receives.
+whole-table aggregate proxy. The parameter name tells you which row shape a
+callback receives.
 
 ```ts
 // Filter
@@ -133,7 +133,7 @@ const users = db.table("users", UserSchema);
 const user = await users.create({
   email: "ada@example.com",
   name: "Ada Lovelace",
-  status: "inactive",
+  status: "active",
 });
 
 // Read — typed filters and results.
@@ -192,29 +192,6 @@ const users = db.table("users", ValibotUserSchema);
 ```
 
 Built-in adapters: `zodValidator` (default), `pgbuddy/adapters/valibot`, and `pgbuddy/adapters/yup`. Relations and schema-derived projections remain Zod-only.
-
-## API at a glance
-
-| You want to… | Write |
-| --- | --- |
-| Filter rows | `users.where((u) => u.status.eq("active")).findMany()` |
-| Compose a predicate | `users.where((u) => u.status.eq("active").or(u.status.eq("inactive")))` |
-| Search text | `users.where((u) => u.name.icontains("ada")).findMany()` |
-| Sort | `.orderBy((u) => [u.status, u.created_at.desc()])` |
-| Page and count | `.orderBy((u) => u.created_at.desc()).skip(0).take(25).findManyAndCount()` |
-| Keyset page | `.orderBy((u) => u.id).take(25).findManyInfinite()` |
-| Pick columns | `users.select((u) => ({ id: u.id, email: u.email })).findMany()` |
-| Load relations | `users.include("posts").withCount("posts").findMany()` |
-| Join one table | `users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id)).findMany()` |
-| Group and aggregate | `orders.groupBy((o) => o.status).select((g) => ({ status: g.key, count: g.count() })).findMany()` |
-| Whole-table aggregate | `users.aggregate((a) => ({ count: a.count(), total: a.sumInt((u) => u.age) }))` |
-| Insert many | `users.createMany(records, { skipDuplicates: true })` |
-| Upsert | `users.upsert({ where: { email }, create, update })` |
-| Update | `users.where((u) => u.id.eq(id)).update({ name })` |
-| Delete | `users.where((u) => u.id.eq(id)).delete()` |
-| Batch queries | `db.batch([users.findMany(), users.count()])` |
-| Transaction | `db.transaction(async (tx) => { … })` |
-| Raw SQL | `` db.sql`select * from users where id = ${id}` `` |
 
 ## Queries
 
@@ -329,6 +306,7 @@ const PostSchema = z.object({
   title: z.string(),
   body: z.string().nullable(),
   published: z.boolean(),
+  flagged: z.boolean().optional(),
 });
 
 const users = db.table("users", UserSchema, {
@@ -432,24 +410,7 @@ await db.transaction(
 
 Nested transactions use savepoints. Retries rerun the callback from the beginning, so keep it safe to repeat.
 
-### Prepared statements, streaming, and plans
-
-```ts
-const findUser = users
-  .where((u) => u.id.eq(db.param<number>("id")))
-  .prepareParams<{ id: number }>();
-
-const ada = await findUser({ id: 1 });
-const grace = await findUser({ id: 2 });
-
-for await (const batch of users.where((u) => u.status.eq("active")).stream(100)) {
-  // batch is an array of rows
-}
-
-const plan = await users.where((u) => u.status.eq("active")).explain();
-```
-
-Prepared execution and streaming do not hydrate relation includes. Use `findMany()` when you need relations.
+Prepared plans, streaming, and `EXPLAIN` are covered in [Advanced execution](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/advanced.md).
 
 ## Security
 
@@ -538,7 +499,7 @@ If an API isn't in the docs or the installed types, say so instead of guessing.
 - One `PgBuddyClient` per postgres.js connection.
 - Define tables with `db.table("name", ZodObjectSchema)`. Use `.optional()` for DB defaults/generated ids and `.nullable()` for nullable columns.
 - Validate external input with Zod before any write. Never pass a raw request body to a write. Use `z.strictObject` to reject unknown keys.
-- `db.sql`, `whereRaw`, `orderByRaw`, `prepare`, and `batchSQL` are for trusted SQL only. Pass values as parameters, never interpolate user input.
+- `db.sql`, `whereRaw`, `orderByRaw`, `joinSql`, `whereExpr`, `orderByExpr`, `prepare`, and `batchSQL` are for trusted SQL only. Pass values as parameters, never interpolate user input.
 - Use the canonical query syntax: one line per clause, `u`/`g`/`r`/`a` callback names, `select` before grouped `having`/`orderBy`, and `isTrue()`/`isFalse()` for booleans.
 - Use `findManyAndCount()` for page + total, `db.batch([...])` for independent queries, and `db.transaction()` for dependent steps.
 - Don't add CTEs, set operations, window functions, migrations, or relation write graphs to PgBuddy. Use raw SQL and tell me when you do.

@@ -1,6 +1,6 @@
 # PgBuddy
 
-> PgBuddy is a lightweight, type-safe PostgreSQL query helper for postgres.js v4. It provides Zod-first table schemas, relations and nested includes, joins, column mapping/codecs, typed filters, batching, pagination, prepared queries, streaming, and connection-level Valibot/Yup adapters — while keeping raw SQL and the postgres.js instance available.
+> PgBuddy is a lightweight, type-safe PostgreSQL query helper for postgres.js v4. It provides Zod-first table schemas, typed callback queries, relations and nested includes, joins, grouping, whole-table aggregates, column mapping/codecs, batching, pagination, prepared queries, streaming, and connection-level Valibot/Yup adapters — while keeping raw SQL and the postgres.js instance available.
 
 ## Start here
 
@@ -30,6 +30,7 @@
 
 - [npm registry metadata](https://registry.npmjs.org/pgbuddy): Package versions and install metadata.
 - [GitHub repository](https://github.com/kiranojhanp/pgbuddy): Source, issues, and pull requests.
+- [Benchmarks](https://raw.githubusercontent.com/kiranojhanp/pgbuddy/master/bench/README.md): Query-layer overhead against raw postgres.js, Drizzle, and Kysely.
 - [Changelog](https://raw.githubusercontent.com/kiranojhanp/pgbuddy/master/CHANGELOG.md): Release notes and breaking changes.
 - [License](https://raw.githubusercontent.com/kiranojhanp/pgbuddy/master/LICENSE): MIT.
 
