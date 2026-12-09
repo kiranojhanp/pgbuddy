@@ -3,7 +3,8 @@
   "version": "2.0.0",
   "description": "A lightweight set of helper functions for Postgres.js to simplify simple CRUD operations.",
   "files": [
-    "dist/*"
+    "dist/*",
+    "eslint/*"
   ],
   "types": "dist/index.d.mts",
   "main": "dist/index.cjs.js",
@@ -23,7 +24,8 @@
       "types": "./dist/adapters/yup.d.ts",
       "require": "./dist/adapters/yup.cjs.js",
       "import": "./dist/adapters/yup.esm.js"
-    }
+    },
+    "./eslint": "./eslint/pgbuddy.cjs"
   },
   "scripts": {
     "dev": "tsup --watch",
