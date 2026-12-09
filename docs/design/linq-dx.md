@@ -10,7 +10,7 @@ handoff summary; the canonical syntax below is what shipped.
 | # | Feedback | Status | Implementation note |
 | --- | --- | --- | --- |
 | 1 | One destructured join scope | Done | Join callbacks receive `{ baseName, joinedName }`. Table names are default aliases. Key-selector joins and the third `sql` callback argument were removed. |
-| 2 | Remove the `and`/`or` precedence trap | Done | `.and()` returns `AndPredicate` with no `.or`; `.or()` returns `OrPredicate` with no `.and`. Mixed chains are also a runtime `QueryError`. Use `or(a.and(b), c)`. |
+| 2 | Remove the `and`/`or` precedence trap | Done | `.and()` returns `AndPredicate` with no `.or`; `.or()` returns `OrPredicate` with no `.and`. Mixed chains and mixed row/join calls are a runtime `QueryError`. Use `or(a.and(b), c)`. |
 | 3 | `isTrue()` / `isFalse()` | Done | Added to typed columns and join columns. `.eq(true)` still works. |
 | 4 | One existence vocabulary | Done | Relations use `any` / `none` / `all`; `some` / `every` remain deprecated aliases. `all` uses `IS NOT TRUE`, so NULL fails. |
 | 5 | Direction on the column | Done | `.asc()`, `.desc()`, `.nullsFirst()`, `.nullsLast()`; `orderBy` accepts arrays. Old method names remain compatibility aliases. |
@@ -26,8 +26,12 @@ handoff summary; the canonical syntax below is what shipped.
 | Pre-select grouping | `groupBy(...).having(...)` and `groupBy(...).orderBy(...)` still run but are marked deprecated. The canonical form selects first, then filters and orders projected names. |
 | `andJoin` | `and()` / `or()` now have join-expression overloads, so joins use the same vocabulary as predicates. `andJoin` / `orJoin` remain as deprecated aliases. |
 | Stale design text | Locked semantics, Phase 1, the test matrix, Phase 4, and Phase 5 were updated to the shipped syntax. |
-| `sum` result type | The `string \| bigint` union was removed. `sum()` returns `string`; `sumInt()` returns `bigint` and is runtime-validated against an integer schema. |
+| `sum` result type | The `string \| bigint` union was removed. `sum()` returns `string`; `sumInt()` returns `bigint` and validates the integer schema before querying. |
 | Brand tests | Added coverage for one schema on two table names, type-only branding, and the missing-`.as()` diagnostic. |
+| `sumInt` guard | Float columns are rejected while the query is built, before any database call. Runtime tests assert no query was sent. |
+| Nullability | Grouped `sumInt()` is `bigint` for non-null columns and `bigint \| null` for nullable ones. Whole-table `sumInt` is always `bigint \| null`. |
+| Join scope guard | Join ON and joined `where` callbacks now use the same unused-operand scope guard as row predicates. |
+| Mixed call errors | Runtime throws and a TypeScript fixture test cover `and()` / `or()` called with both row and join operands. |
 
 ### Answers to the remaining review questions
 
@@ -38,14 +42,18 @@ handoff summary; the canonical syntax below is what shipped.
   `countDistinct()` uses the same guard.
 - **Q6, `sum`:** `sum()` returns `string` for every number column. `sumInt()`
   returns `bigint` and is only valid for integer or bigint schemas; it validates
-  the schema at runtime. `sum(numeric)` and `avg` stay `string`; `min` / `max`
-  keep the selected column type.
+  the schema while the query is built, before any round trip. Grouped `sumInt()`
+  follows the selected column's nullability; whole-table `sumInt` is always
+  `bigint | null`. `sum(numeric)` and `avg` stay `string`; `min` / `max` keep the
+  selected column type. A `sum(int)` can overflow PostgreSQL's `bigint` on
+  extremely large tables and raise a database error.
 
 ### Caveats to re-review
 
 - `sumInt()` is type-available on every numeric column and rejects non-integer
-  schemas at runtime. Making it type-unavailable on floats would require
-  integer metadata that Zod’s output type does not expose.
+  schemas while building the query, before any database call. Making it
+  type-unavailable on floats would require integer metadata that Zod’s output
+  type does not expose.
 - The type-level self-join guard covers the first join. Chained self-joins are
   guarded at runtime only, which is acceptable because the error fires on the
   offending builder line.
@@ -63,7 +71,7 @@ handoff summary; the canonical syntax below is what shipped.
 
 - `bun run lint` — passes
 - `bun run test:types` — passes
-- `bun test` — 308 pass, 0 fail
+- `bun test` — 311 pass, 0 fail
 - `bun run build` — passes
 
 ### Files touched
@@ -75,8 +83,11 @@ handoff summary; the canonical syntax below is what shipped.
 - `src/linq/group.ts`, `src/zod-table.ts` — select-first grouping, counts,
   `sum()` / `sumInt()`
 - `src/adapter.ts` — `whereIf` and sort-term parity
+- `src/types.ts`, `src/table.ts` — whole-table `sumInt` with `bigint | null`
 - `tests/integration/linq-where.test.ts`, `tests/types/linq-where.types.ts` —
   runtime and type coverage
+- `tests/integration/linq-type-errors.test.ts`, `tests/fixtures/mixed-and.ts` —
+  mixed row/join overload diagnostic
 
 ## Current implemented syntax
 
@@ -237,7 +248,9 @@ Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `sumInt`, `avg`, `min`,
 | `countBig()` | `bigint` |
 | `countDistinct()` | `number`, same safe-integer check |
 | `sum()` | `string` for every number column |
-| `sumInt()` | `bigint`; integer / bigint schemas only, validated at runtime |
+| `sumInt()` | `bigint`; integer / bigint schemas only, validated while building the query |
+| `sumInt()` (nullable column) | `bigint \| null` when grouped |
+| `sumInt()` (whole table) | always `bigint \| null`, because `SUM` over zero rows is `NULL` |
 | `avg()` | `string` |
 | `min()` / `max()` | selected column type |
 
@@ -267,6 +280,12 @@ Grouped queries select first, then filter and order projected names:
 
 `join → where → groupBy → select → having → orderBy → terminal`
 
+The split is intentional: ungrouped sorting usually refers to source columns that
+may not be projected, while grouped `having` / `orderBy` refer to projected names.
+
+Callback naming convention: `u` is a source row, `g` is a group proxy, and `r` is
+a projected result. The parameter name tells you which shape `orderBy` receives.
+
 Object equality stays only for pure-equality `AND` filters, where it is the shortest form.
 
 ### Server-table extension impact
@@ -277,8 +296,8 @@ The extension plan does not change, but two implementation details do:
 - The compile function must use the variadic `and()` / `or()` helpers, not `.and()` chains, because the chains are now direction-locked.
 
 The core addition remains the column metadata export. That metadata must report
-integer vs numeric vs bigint so generated `sumInt()` support matches the runtime
-schema check.
+arity per operator, nullability, and the integer vs numeric vs bigint distinction
+so generated `sumInt()` support matches the runtime schema check.
 
 ### Known gaps
 
@@ -758,7 +777,7 @@ Locked and implemented:
 | `countBig()` | bigint string | `bigint` | opt-in huge-table count |
 | `countDistinct()` | bigint string | `number` | cast `::int8`, same safe-integer check |
 | `sum()` | bigint / numeric / float | `string` | decoder stringifies every result |
-| `sumInt()` | bigint / numeric | `bigint` | integer / bigint schemas only; `BigInt()` without `::int8` |
+| `sumInt()` | bigint / numeric | `bigint` (or `bigint \| null` for nullable columns) | integer / bigint schemas only; `BigInt()` without `::int8` |
 | `avg(...)` | numeric string | `string` | explicit `.toNumber()` opt-in |
 | `min` / `max` | same as column | column type | nullable only when the column is |
 
@@ -766,7 +785,10 @@ Grouped aggregates are nullable only when the source column is nullable; groups
 are never empty. Whole-table aggregates without `groupBy` are always nullable.
 
 This phase is implemented. `sum()` returns `string`; `sumInt()` returns `bigint`
-and rejects non-integer schemas at runtime. `avg` stays `string`.
+and rejects non-integer schemas while building the query. Grouped nullability
+follows the source column; whole-table aggregates are always nullable. `avg`
+stays `string`. A `sum(int)` can overflow PostgreSQL's `bigint` on extremely
+large tables and raise a database error.
 
 ## Phase 6: Docs and deprecations
 
@@ -805,6 +827,9 @@ Done:
 - Right and full joins with nullability
 - LINQ grouping, composite keys, and select-then-HAVING/orderBy
 - Safe integer counts, `sum() -> string`, and `sumInt() -> bigint`
+- Whole-table `sumInt()` with `bigint | null` semantics
+- Join ON / joined `where` misuse guard
+- Mixed row/join `and()` / `or()` runtime guard
 - Pre-select grouped `having()` / `orderBy()` marked deprecated
 - Adapter-table support for where, orderBy, select, any, and all
 - Builder-form deprecations for where, orderBy, select, and relation filters
