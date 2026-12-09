@@ -127,3 +127,17 @@ const selectedJoin = usersWithPosts
   .select((u, p) => ({ id: u.id, published: p.published }))
   .findMany();
 const _selectedJoin: Promise<Array<{ id: number; published: boolean }>> = selectedJoin;
+
+const rightJoined = usersWithPosts
+  .rightJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id))
+  .findMany();
+declare const rightRow: Awaited<typeof rightJoined>[number];
+const _rightEmail: string | null = rightRow.email;
+const _rightPost: z.output<typeof PostSchema> = rightRow.posts;
+
+const fullJoined = usersWithPosts
+  .fullJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id))
+  .findMany();
+declare const fullRow: Awaited<typeof fullJoined>[number];
+const _fullEmail: string | null = fullRow.email;
+const _fullPost: z.output<typeof PostSchema> | null = fullRow.posts;

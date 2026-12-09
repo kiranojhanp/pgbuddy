@@ -94,7 +94,8 @@ describe("LINQ-style where", () => {
         (2, 1, FALSE, FALSE),
         (3, 2, TRUE, FALSE),
         (4, 3, TRUE, TRUE),
-        (5, 4, FALSE, TRUE)
+        (5, 4, FALSE, TRUE),
+        (6, 99, TRUE, FALSE)
     `;
     await sql`
       INSERT INTO linq_mapped_users (id, email, last_login)
@@ -342,6 +343,18 @@ describe("LINQ-style where", () => {
       .findMany();
     expect(rawJoin).toHaveLength(1);
     expect(rawJoin[0]?.posts.id).toBe(1);
+
+    const right = await users()
+      .rightJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
+      .where((_u, p) => p.user_id.eq(99))
+      .findMany();
+    expect(right).toHaveLength(1);
+    expect(right[0]?.email).toBeNull();
+
+    const full = await users()
+      .fullJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
+      .findMany();
+    expect(full).toHaveLength(6);
   });
 
   test("supports reusable filters and dynamic lists", async () => {

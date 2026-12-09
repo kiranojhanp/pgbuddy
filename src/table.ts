@@ -416,10 +416,16 @@ export class GroupedExprQuery<
   }
 }
 
-/** A joined value: nullable for left joins, required for inner joins. */
-export type JoinValue<J extends Row, Mode extends "inner" | "left"> = Mode extends "left"
+/** A joined value: nullable for left/full joins, required for inner/right joins. */
+export type JoinValue<J extends Row, Mode extends JoinMode> = Mode extends "left" | "full"
   ? J | null
   : J;
+
+export type JoinMode = "inner" | "left" | "right" | "full";
+
+export type NullableRow<T extends Row> = {
+  [K in keyof T]: T[K] | null;
+};
 
 /** A left row plus a nested joined row under the join name. */
 export type JoinResult<
@@ -455,7 +461,7 @@ export type JoinSpec = {
   alias: string;
   columns: readonly string[];
   on: SqlFragment;
-  mode: "inner" | "left";
+  mode: JoinMode;
   columnMap?: ColumnMap;
   columnCodecs?: ColumnCodecs;
 };
@@ -470,7 +476,7 @@ function createJoinSpec<J extends Row>(
   table: JoinHost,
   name: string,
   options: JoinOptions<J>,
-  mode: "inner" | "left",
+  mode: JoinMode,
   existing: readonly JoinSpec[]
 ): JoinSpec {
   const fail = (): never => {
@@ -559,6 +565,7 @@ export class JoinQuery<
   K extends SelectKeys<T>,
   I extends Row,
   Joined extends Record<string, unknown> = Record<never, never>,
+  Base extends Row = SelectFields<T, K>[0],
 > {
   private readonly table: Table<T, K, I>;
   private readonly joins: readonly JoinSpec[];
@@ -571,8 +578,8 @@ export class JoinQuery<
     this.projection = projection;
   }
 
-  private next(table: Table<T, K, I>): JoinQuery<T, K, I, Joined> {
-    return new JoinQuery<T, K, I, Joined>(table, this.joins, this.projection);
+  private next(table: Table<T, K, I>): JoinQuery<T, K, I, Joined, Base> {
+    return new JoinQuery<T, K, I, Joined, Base>(table, this.joins, this.projection);
   }
 
   /** @internal */
@@ -590,14 +597,14 @@ export class JoinQuery<
     return this.table.getSql();
   }
 
-  private nextJoin<Name extends string, J extends Row, Mode extends "inner" | "left">(
+  private nextJoin<Name extends string, J extends Row, Mode extends JoinMode>(
     table: Table<T, K, I>,
     name: Name,
     options: JoinOptions<J>,
     mode: Mode
-  ): JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }> {
+  ): JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }, Base> {
     const spec = createJoinSpec(table, name, options, mode, this.joins);
-    return new JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }>(
+    return new JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }, Base>(
       table,
       [...this.joins, spec],
       this.projection
@@ -607,74 +614,102 @@ export class JoinQuery<
   innerJoin<Name extends string, J extends Row = Row>(
     name: Name,
     options: JoinOptions<J>
-  ): JoinQuery<T, K, I, Joined & { [P in Name]: J }> {
+  ): JoinQuery<T, K, I, Joined & { [P in Name]: J }, Base> {
     return this.nextJoin(this.table, name, options, "inner");
   }
 
   leftJoin<Name extends string, J extends Row = Row>(
     name: Name,
     options: JoinOptions<J>
-  ): JoinQuery<T, K, I, Joined & { [P in Name]: J | null }> {
+  ): JoinQuery<T, K, I, Joined & { [P in Name]: J | null }, Base> {
     return this.nextJoin(this.table, name, options, "left");
   }
 
-  where(conditions: WhereInput<T>): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.where(conditions));
-  }
-
-  whereRaw(fragment: SqlFragment): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.whereRaw(fragment));
-  }
-
-  orderBy(spec: SortSpec<T>[]): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.orderBy(spec));
-  }
-
-  orderByRaw(fragment: SqlFragment): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.orderByRaw(fragment));
-  }
-
-  skip(count: number): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.skip(count));
-  }
-
-  take(count: number): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.take(count));
-  }
-
-  distinct(): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.distinct());
-  }
-
-  distinctOn(columns: readonly (keyof T & string)[]): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.distinctOn(columns));
-  }
-
-  distinctOnExpr(expressions: readonly SqlFragment[]): JoinQuery<T, K, I, Joined> {
-    return this.next(this.table.distinctOnExpr(expressions));
-  }
-
-  select<K2 extends SelectKeys<T>>(fields: K2): JoinQuery<T, K2, I, Joined> {
-    return new JoinQuery<T, K2, I, Joined>(this.table.select(fields), this.joins, this.projection);
-  }
-
-  /** @internal */
-  selectProjection(projection: JoinProjection): JoinQuery<T, K, I, Joined> {
-    return new JoinQuery<T, K, I, Joined>(this.table, this.joins, projection);
-  }
-
-  findMany(): Promise<Array<SelectFields<T, K>[0] & Joined>> {
-    return this.table.executeJoins(this.joins, this.projection) as Promise<
-      Array<SelectFields<T, K>[0] & Joined>
+  rightJoin<Name extends string, J extends Row = Row>(
+    name: Name,
+    options: JoinOptions<J>
+  ): JoinQuery<T, K, I, Joined & { [P in Name]: J }, NullableRow<Base>> {
+    return this.nextJoin(this.table, name, options, "right") as unknown as JoinQuery<
+      T,
+      K,
+      I,
+      Joined & { [P in Name]: J },
+      NullableRow<Base>
     >;
   }
 
-  async findFirst(): Promise<(SelectFields<T, K>[0] & Joined) | null> {
+  fullJoin<Name extends string, J extends Row = Row>(
+    name: Name,
+    options: JoinOptions<J>
+  ): JoinQuery<T, K, I, Joined & { [P in Name]: J | null }, NullableRow<Base>> {
+    return this.nextJoin(this.table, name, options, "full") as unknown as JoinQuery<
+      T,
+      K,
+      I,
+      Joined & { [P in Name]: J | null },
+      NullableRow<Base>
+    >;
+  }
+
+  where(conditions: WhereInput<T>): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.where(conditions));
+  }
+
+  whereRaw(fragment: SqlFragment): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.whereRaw(fragment));
+  }
+
+  orderBy(spec: SortSpec<T>[]): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.orderBy(spec));
+  }
+
+  orderByRaw(fragment: SqlFragment): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.orderByRaw(fragment));
+  }
+
+  skip(count: number): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.skip(count));
+  }
+
+  take(count: number): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.take(count));
+  }
+
+  distinct(): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.distinct());
+  }
+
+  distinctOn(columns: readonly (keyof T & string)[]): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.distinctOn(columns));
+  }
+
+  distinctOnExpr(expressions: readonly SqlFragment[]): JoinQuery<T, K, I, Joined, Base> {
+    return this.next(this.table.distinctOnExpr(expressions));
+  }
+
+  select<K2 extends SelectKeys<T>>(fields: K2): JoinQuery<T, K2, I, Joined, Base> {
+    return new JoinQuery<T, K2, I, Joined, Base>(
+      this.table.select(fields),
+      this.joins,
+      this.projection
+    );
+  }
+
+  /** @internal */
+  selectProjection(projection: JoinProjection): JoinQuery<T, K, I, Joined, Base> {
+    return new JoinQuery<T, K, I, Joined, Base>(this.table, this.joins, projection);
+  }
+
+  findMany(): Promise<Array<Base & Joined>> {
+    return this.table.executeJoins(this.joins, this.projection) as Promise<Array<Base & Joined>>;
+  }
+
+  async findFirst(): Promise<(Base & Joined) | null> {
     const rows = await this.take(1).findMany();
     return rows[0] ?? null;
   }
 
-  async findFirstOrThrow(): Promise<SelectFields<T, K>[0] & Joined> {
+  async findFirstOrThrow(): Promise<Base & Joined> {
     const row = await this.findFirst();
     if (!row) {
       throw new QueryError(Errors.QUERY.NO_ROWS, { code: "NO_ROWS" });
@@ -2839,6 +2874,29 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     return new JoinQuery<T, K, I, { [P in Name]: J | null }>(this, [spec]);
   }
 
+  /** Join a table with `RIGHT JOIN`; unmatched base rows are null. */
+  rightJoin<Name extends string, J extends Row = Row>(
+    name: Name,
+    options: JoinOptions<J>
+  ): JoinQuery<T, K, I, { [P in Name]: J }, NullableRow<SelectFields<T, K>[0]>> {
+    const spec = createJoinSpec(this, name, options, "right", []);
+    return new JoinQuery<T, K, I, { [P in Name]: J }, NullableRow<SelectFields<T, K>[0]>>(this, [
+      spec,
+    ]);
+  }
+
+  /** Join a table with `FULL JOIN`; unmatched rows on either side are null. */
+  fullJoin<Name extends string, J extends Row = Row>(
+    name: Name,
+    options: JoinOptions<J>
+  ): JoinQuery<T, K, I, { [P in Name]: J | null }, NullableRow<SelectFields<T, K>[0]>> {
+    const spec = createJoinSpec(this, name, options, "full", []);
+    return new JoinQuery<T, K, I, { [P in Name]: J | null }, NullableRow<SelectFields<T, K>[0]>>(
+      this,
+      [spec]
+    );
+  }
+
   /**
    * Execute narrow joins. Used by `JoinQuery`.
    */
@@ -2894,7 +2952,15 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     }, this.sql``);
 
     const joinClauses = joins.reduce((acc, join, index) => {
-      const keyword = this.sql.unsafe(join.mode === "left" ? "LEFT JOIN" : "INNER JOIN");
+      const keyword = this.sql.unsafe(
+        join.mode === "left"
+          ? "LEFT JOIN"
+          : join.mode === "right"
+            ? "RIGHT JOIN"
+            : join.mode === "full"
+              ? "FULL JOIN"
+              : "INNER JOIN"
+      );
       const clause = this
         .sql`${keyword} ${this.sql(join.table)} AS ${this.sql(join.alias)} ON ${join.on}`;
       return index === 0 ? clause : this.sql`${acc} ${clause}`;
