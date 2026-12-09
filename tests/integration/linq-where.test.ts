@@ -355,13 +355,12 @@ describe("LINQ-style where", () => {
       .findMany();
     expect(grouped.every((row) => row.bonus === null)).toBe(true);
 
-    const totals = await users().aggregate({ sumInt: ["age"] });
-    expect(totals.sumInt.age).toBe(132n);
-
-    const empty = await users()
-      .where({ id: -1 })
-      .aggregate({ sumInt: ["age"] });
-    expect(empty.sumInt.age).toBeNull();
+    const totals = await users().aggregate((a) => ({
+      count: a.count(),
+      total: a.sumInt((u) => u.age),
+      totalText: a.sum((u) => u.age),
+    }));
+    expect(totals).toEqual({ count: 4, total: 132n, totalText: "132" });
 
     let sent = 0;
     const counted = new Proxy(sql, {
@@ -378,6 +377,17 @@ describe("LINQ-style where", () => {
         .select((g) => ({ total: g.sumInt((u) => u.score) }))
     ).toThrow(/integer or bigint/);
     expect(sent).toBe(0);
+  });
+
+  test("whole-table aggregates return null over zero rows", async () => {
+    const empty = await users()
+      .where({ id: -1 })
+      .aggregate((a) => ({
+        count: a.count(),
+        total: a.sumInt((u) => u.age),
+        average: a.avg((u) => u.age),
+      }));
+    expect(empty).toEqual({ count: 0, total: null, average: null });
   });
 
   test("guards join-scope operands and mixed and/or calls", () => {

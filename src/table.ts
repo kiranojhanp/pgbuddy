@@ -1849,6 +1849,29 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     return this.decodeRows(rows) as unknown as Array<GroupedRow<T, G, X>>;
   }
 
+  /** @internal Execute a whole-table aggregate projection. */
+  async executeAggregate<X extends ComputedMap>(
+    aggregates: X
+  ): Promise<Array<Record<string, unknown>>> {
+    const entries = Object.entries(aggregates);
+    if (entries.length === 0) {
+      throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
+    }
+    const parts = entries.map(
+      ([alias, expression]) => this.sql`${expression.fragment} AS ${this.sql(alias)}`
+    );
+    const selection = parts.reduce(
+      (acc, part, index) => (index === 0 ? part : this.sql`${acc}, ${part}`),
+      this.sql``
+    );
+    const rows = await this.sql<Array<Record<string, unknown>>>`
+      SELECT ${selection}
+      FROM ${this.sql(this.tableName)}
+      ${buildWhereInputs(this.sql, this.whereInputs, this.nameOptions())}
+    `;
+    return this.decodeRows(rows) as Array<Record<string, unknown>>;
+  }
+
   /**
    * Aggregate matching records. Supports count, countDistinct, sum, avg, min,
    * and max over columns. Use `groupBy()` for grouped aggregates.

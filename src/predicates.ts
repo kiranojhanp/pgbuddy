@@ -106,6 +106,11 @@ export interface PredicateBase<T extends Row> {
   not(): Predicate<T>;
 }
 
+/** Type-level error for calls that mix row predicates and join expressions. */
+export type MixedPredicateError<Message extends string> = {
+  readonly __pgbuddyMixedPredicateError: Message;
+};
+
 /** A predicate that may start an AND or an OR chain. */
 export interface Predicate<T extends Row> extends PredicateBase<T> {
   and(other: AnyPredicate<T>): AndPredicate<T>;
@@ -644,9 +649,11 @@ export function notPredicates<T extends Row>(value: AnyPredicate<T>): Predicate<
 export function and<T extends Row>(...predicates: AnyPredicate<T>[]): AndPredicate<T>;
 /** Combine join expressions with `AND`. */
 export function and(...expressions: JoinExpr[]): JoinExpr;
-export function and<T extends Row>(
-  ...values: AnyPredicate<T>[] | JoinExpr[]
-): AndPredicate<T> | JoinExpr {
+/** Reject mixed row/join operands with a named type error. */
+export function and(
+  ...invalid: readonly MixedPredicateError<"group row predicates and join expressions separately">[]
+): never;
+export function and(...values: readonly unknown[]): AndPredicate<Row> | JoinExpr {
   const joinCount = values.filter(isJoinExpr).length;
   if (joinCount > 0 && joinCount !== values.length) {
     throw new QueryError(
@@ -657,16 +664,18 @@ export function and<T extends Row>(
   if (joinCount === values.length && values.length > 0) {
     return (values as JoinExpr[]).reduce((left, right) => left.and(right));
   }
-  return andPredicates(...(values as AnyPredicate<T>[]));
+  return andPredicates(...(values as AnyPredicate<Row>[]));
 }
 
 /** Combine predicates with `OR`. */
 export function or<T extends Row>(...predicates: AnyPredicate<T>[]): OrPredicate<T>;
 /** Combine join expressions with `OR`. */
 export function or(...expressions: JoinExpr[]): JoinExpr;
-export function or<T extends Row>(
-  ...values: AnyPredicate<T>[] | JoinExpr[]
-): OrPredicate<T> | JoinExpr {
+/** Reject mixed row/join operands with a named type error. */
+export function or(
+  ...invalid: readonly MixedPredicateError<"group row predicates and join expressions separately">[]
+): never;
+export function or(...values: readonly unknown[]): OrPredicate<Row> | JoinExpr {
   const joinCount = values.filter(isJoinExpr).length;
   if (joinCount > 0 && joinCount !== values.length) {
     throw new QueryError(
@@ -677,7 +686,7 @@ export function or<T extends Row>(
   if (joinCount === values.length && values.length > 0) {
     return (values as JoinExpr[]).reduce((left, right) => left.or(right));
   }
-  return orPredicates(...(values as AnyPredicate<T>[]));
+  return orPredicates(...(values as AnyPredicate<Row>[]));
 }
 
 /** Negate a predicate with `NOT`. */

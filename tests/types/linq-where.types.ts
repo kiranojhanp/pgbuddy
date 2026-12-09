@@ -221,6 +221,17 @@ const nullableSum = bonuses
   .findMany();
 const _nullableSum: Promise<Array<{ status: string; total: bigint | null }>> = nullableSum;
 
+const wholeAggregates = users.aggregate((a) => ({
+  count: a.count(),
+  total: a.sumInt((u) => u.age),
+  average: a.avg((u) => u.age),
+}));
+const _wholeAggregates: Promise<{
+  count: number;
+  total: bigint | null;
+  average: string | null;
+}> = wholeAggregates;
+
 const bareJoin = users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
 const _bareJoin = bareJoin;
 

@@ -144,8 +144,15 @@ export type {
   GroupResultProxy,
   GroupResultValues,
   HavingExpr,
+  WholeAggregate,
+  WholeAggregateProxy,
+  WholeAggregateValues,
 } from "./linq/group";
-export { LinqGroupedQuery, LinqGroupedResult } from "./linq/group";
+export {
+  LinqAggregateQuery,
+  LinqGroupedQuery,
+  LinqGroupedResult,
+} from "./linq/group";
 export type {
   JoinColumn,
   JoinExpr,

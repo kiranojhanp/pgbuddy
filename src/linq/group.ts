@@ -79,6 +79,33 @@ export interface GroupProxy<T extends Row, K> {
   max<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
 }
 
+export interface WholeAggregate<V> extends Aggregate<V> {
+  readonly __nullable?: true;
+}
+
+export interface WholeAggregateProxy<T extends Row> {
+  count(): Aggregate<number>;
+  countBig(): Aggregate<bigint>;
+  countDistinct(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<number>;
+  sum(selector: (row: RowProxy<T>) => RowColumn<T>): WholeAggregate<string>;
+  sumInt<C extends NumericColumn<T>>(selector: (row: RowProxy<T>) => C): WholeAggregate<bigint>;
+  avg(selector: (row: RowProxy<T>) => RowColumn<T>): WholeAggregate<string>;
+  min<V>(selector: (row: RowProxy<T>) => RowColumn<T>): WholeAggregate<V>;
+  max<V>(selector: (row: RowProxy<T>) => RowColumn<T>): WholeAggregate<V>;
+}
+
+type WholeAggregateValue<A> = A extends { readonly __nullable?: true }
+  ? A extends Aggregate<infer V>
+    ? V | null
+    : never
+  : A extends Aggregate<infer V>
+    ? V
+    : never;
+
+export type WholeAggregateValues<Shape> = {
+  [P in keyof Shape]: WholeAggregateValue<Shape[P]>;
+};
+
 type AggregateKind =
   | "count"
   | "countBig"
@@ -331,6 +358,59 @@ const makeGroupProxy = <T extends Row, K>(
     ),
 });
 
+const makeWholeProxy = <T extends Row>(
+  state: GroupState,
+  fields: ReadonlySet<string>,
+  createRowProxy: (fields: ReadonlySet<string>) => RowProxy<T>,
+  sql: Sql<Record<string, unknown>>,
+  columnMap?: Readonly<Record<string, string>>
+): WholeAggregateProxy<T> => ({
+  count: () => makeAggregate("count", undefined, state, sql),
+  countBig: () => makeAggregate("countBig", undefined, state, sql),
+  countDistinct: (selector) =>
+    makeAggregate(
+      "countDistinct",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ),
+  sum: (selector) =>
+    makeAggregate(
+      "sum",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ) as WholeAggregate<string>,
+  sumInt: (selector) =>
+    makeAggregate(
+      "sumInt",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ) as WholeAggregate<bigint>,
+  avg: (selector) =>
+    makeAggregate(
+      "avg",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ) as WholeAggregate<string>,
+  min: <V>(selector: (row: RowProxy<T>) => RowColumn<T>) =>
+    makeAggregate<V>(
+      "min",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ) as WholeAggregate<V>,
+  max: <V>(selector: (row: RowProxy<T>) => RowColumn<T>) =>
+    makeAggregate<V>(
+      "max",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ) as WholeAggregate<V>,
+});
+
 const compileHaving = (
   expr: HavingExpr,
   sql: Sql<Record<string, unknown>>,
@@ -400,6 +480,48 @@ const resultValues = <Result>(
     }
     return output as Result;
   });
+
+export class LinqAggregateQuery<T extends Row> {
+  constructor(
+    private readonly table: Table<T, SelectKeys<T>, T>,
+    private readonly fields: ReadonlySet<string>,
+    private readonly createRowProxy: (fields: ReadonlySet<string>) => RowProxy<T>,
+    private readonly state: GroupState,
+    private readonly columnMap?: Readonly<Record<string, string>>
+  ) {}
+
+  async select<TResult extends Record<string, unknown>>(
+    selector: (a: WholeAggregateProxy<T>) => TResult
+  ): Promise<WholeAggregateValues<TResult>> {
+    const sql = this.table.getSql();
+    const proxy = makeWholeProxy(this.state, this.fields, this.createRowProxy, sql, this.columnMap);
+    const result = selector(proxy);
+    const specs: Array<{
+      alias: string;
+      output: string;
+      decoder?: (value: unknown) => unknown;
+    }> = [];
+
+    for (const [alias, value] of Object.entries(result)) {
+      if (!isAggregate(value)) {
+        throw new Error(`Aggregate projection ${alias} must be an aggregate`);
+      }
+      specs.push({
+        alias,
+        output: value.alias,
+        decoder: this.state.decoders[value.alias],
+      });
+    }
+
+    const rows = await this.table.executeAggregate(this.state.expressions);
+    const row = rows[0] ?? {};
+    const output: Record<string, unknown> = {};
+    for (const spec of specs) {
+      output[spec.alias] = spec.decoder ? spec.decoder(row[spec.output]) : row[spec.output];
+    }
+    return output as WholeAggregateValues<TResult>;
+  }
+}
 
 export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
   constructor(

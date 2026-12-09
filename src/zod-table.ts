@@ -7,7 +7,10 @@ import {
   createGroupKey,
   createGroupKeyObject,
   createGroupState,
+  LinqAggregateQuery,
   LinqGroupedQuery,
+  type WholeAggregateProxy,
+  type WholeAggregateValues,
 } from "./linq/group";
 import {
   compileJoinColumn,
@@ -2761,7 +2764,33 @@ export class ZodTable<
     return this.table.groupByExpr(expressions, aggregates);
   }
 
-  async aggregate(options: AggregateOptions<RowFromSchema<S>>): Promise<AggregateResult> {
+  aggregate<TResult extends Record<string, unknown>>(
+    selector: (a: WholeAggregateProxy<RowFromSchema<S>>) => TResult
+  ): Promise<WholeAggregateValues<TResult>>;
+  /** @deprecated Use aggregate((a) => ({ count: a.count(), ... })). */
+  aggregate(options: AggregateOptions<RowFromSchema<S>>): Promise<AggregateResult>;
+  aggregate(
+    input:
+      | AggregateOptions<RowFromSchema<S>>
+      | ((a: WholeAggregateProxy<RowFromSchema<S>>) => Record<string, unknown>)
+  ): Promise<AggregateResult> | Promise<WholeAggregateValues<Record<string, unknown>>> {
+    if (typeof input === "function") {
+      const fields = zodColumnNames(this.schema);
+      const shape = getShape(this.schema);
+      return new LinqAggregateQuery<RowFromSchema<S>>(
+        this.table as unknown as Table<
+          RowFromSchema<S>,
+          SelectKeys<RowFromSchema<S>>,
+          RowFromSchema<S>
+        >,
+        fields,
+        (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false),
+        createGroupState((field) => columnKind(shape[field])),
+        this.getNameOptions().columnMap
+      ).select(input);
+    }
+
+    const options = input;
     if (!options || typeof options !== "object") {
       throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
     }
