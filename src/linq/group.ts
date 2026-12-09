@@ -1,15 +1,31 @@
 import type { Row, Sql } from "postgres";
 import type { Table } from "../table";
 import type { SelectKeys, SqlExpression, SqlFragment } from "../types";
-import type { RowColumn, RowProxy } from "./types";
+import type { ColumnValue, RowColumn, RowProxy } from "./types";
 
 const GROUP_KEY = Symbol("pgbuddy.groupKey");
 const AGGREGATE = Symbol("pgbuddy.aggregate");
+const AGG_SORT = Symbol("pgbuddy.aggregateSort");
+
+type HavingValue = number | bigint;
+type ColumnType = "int" | "bigint" | "numeric" | "other";
+
+export interface AggregateSort {
+  readonly [AGG_SORT]: true;
+  readonly alias: string;
+  readonly direction: "ASC" | "DESC";
+  readonly nulls?: "first" | "last";
+  asc(): AggregateSort;
+  desc(): AggregateSort;
+  nullsFirst(): AggregateSort;
+  nullsLast(): AggregateSort;
+}
 
 export interface HavingExpr {
   readonly alias: string;
+  readonly source: "aggregate" | "column";
   readonly operator: string;
-  readonly value: number;
+  readonly value: HavingValue;
   readonly left?: HavingExpr;
   readonly right?: HavingExpr;
   and(other: HavingExpr): HavingExpr;
@@ -20,50 +36,55 @@ export interface Aggregate<V> {
   readonly [AGGREGATE]: true;
   readonly alias: string;
   readonly __value?: V;
-  eq(value: number): HavingExpr;
-  ne(value: number): HavingExpr;
-  gt(value: number): HavingExpr;
-  gte(value: number): HavingExpr;
-  lt(value: number): HavingExpr;
-  lte(value: number): HavingExpr;
+  eq(value: HavingValue): HavingExpr;
+  ne(value: HavingValue): HavingExpr;
+  gt(value: HavingValue): HavingExpr;
+  gte(value: HavingValue): HavingExpr;
+  lt(value: HavingValue): HavingExpr;
+  lte(value: HavingValue): HavingExpr;
+  asc(): AggregateSort;
+  desc(): AggregateSort;
+  nullsFirst(): AggregateSort;
+  nullsLast(): AggregateSort;
 }
+
+export interface GroupKeyRef {
+  readonly [GROUP_KEY]: true;
+  readonly field: string;
+  asc(): AggregateSort;
+  desc(): AggregateSort;
+  nullsFirst(): AggregateSort;
+  nullsLast(): AggregateSort;
+}
+
+export type AggregateSortInput = Aggregate<unknown> | AggregateSort;
 
 export interface GroupProxy<T extends Row, K> {
   readonly key: K;
   count(): Aggregate<number>;
   countBig(): Aggregate<bigint>;
   countDistinct(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<number>;
-  sum(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<string>;
+  sum<C extends RowColumn<T>>(selector: (row: RowProxy<T>) => C): Aggregate<SumValue<C>>;
   avg(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<string>;
   min<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
   max<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
 }
 
+type SumValue<C> =
+  ColumnValue<C> extends bigint ? bigint : ColumnValue<C> extends number ? string | bigint : string;
+
 type AggregateKind = "count" | "countBig" | "countDistinct" | "sum" | "avg" | "min" | "max";
 
-type GroupState = {
+export type GroupState = {
   expressions: Record<string, SqlExpression<unknown>>;
   decoders: Record<string, (value: unknown) => unknown>;
   next: number;
+  columnType?: (field: string) => ColumnType;
 };
 
-type GroupKeyRef = {
-  readonly [GROUP_KEY]: true;
-  readonly field: string;
-};
-
-export const createGroupKey = (field: string): GroupKeyRef => ({
-  [GROUP_KEY]: true,
-  field,
-});
-
-export const createGroupKeyObject = (
-  fields: Record<string, string>
-): Record<string, GroupKeyRef> => {
-  const key: Record<string, GroupKeyRef> = {};
-  for (const [alias, field] of Object.entries(fields)) key[alias] = createGroupKey(field);
-  return key;
-};
+export function createGroupState(columnType?: (field: string) => ColumnType): GroupState {
+  return { expressions: {}, decoders: {}, next: 0, columnType };
+}
 
 const isGroupKey = (value: unknown): value is GroupKeyRef =>
   typeof value === "object" &&
@@ -75,22 +96,98 @@ const isAggregate = (value: unknown): value is Aggregate<unknown> =>
   value !== null &&
   (value as { [AGGREGATE]?: unknown })[AGGREGATE] === true;
 
-const havingExpr = (alias: string, operator: string, value: number): HavingExpr => ({
+const isAggregateSort = (value: unknown): value is AggregateSort =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { [AGG_SORT]?: unknown })[AGG_SORT] === true;
+
+const makeSort = (
+  alias: string,
+  direction: "ASC" | "DESC",
+  nulls?: "first" | "last"
+): AggregateSort => ({
+  [AGG_SORT]: true as const,
   alias,
-  operator,
-  value,
-  and: (other) => combineHaving("AND", havingExpr(alias, operator, value), other),
-  or: (other) => combineHaving("OR", havingExpr(alias, operator, value), other),
+  direction,
+  nulls,
+  asc: () => makeSort(alias, "ASC", nulls),
+  desc: () => makeSort(alias, "DESC", nulls),
+  nullsFirst: () => makeSort(alias, direction, "first"),
+  nullsLast: () => makeSort(alias, direction, "last"),
 });
 
-const combineHaving = (operator: "AND" | "OR", left: HavingExpr, right: HavingExpr): HavingExpr =>
+const havingExpr = (
+  alias: string,
+  operator: string,
+  value: HavingValue,
+  source: HavingExpr["source"]
+): HavingExpr => ({
+  alias,
+  source,
+  operator,
+  value,
+  and: (other) => combineHaving("AND", havingExpr(alias, operator, value, source), other),
+  or: (other) => combineHaving("OR", havingExpr(alias, operator, value, source), other),
+});
+
+const combineHaving = (
+  operator: "AND" | "OR",
+  left: HavingExpr,
+  right: HavingExpr
+): HavingExpr => ({
+  alias: "",
+  source: "aggregate",
+  operator,
+  value: 0,
+  left,
+  right,
+  and: (other) => combineHaving("AND", combineHaving(operator, left, right), other),
+  or: (other) => combineHaving("OR", combineHaving(operator, left, right), other),
+});
+
+export const createGroupKey = (field: string): GroupKeyRef => ({
+  [GROUP_KEY]: true,
+  field,
+  asc: () => makeSort(field, "ASC"),
+  desc: () => makeSort(field, "DESC"),
+  nullsFirst: () => makeSort(field, "ASC", "first"),
+  nullsLast: () => makeSort(field, "ASC", "last"),
+});
+
+export const createGroupKeyObject = (
+  fields: Record<string, string>
+): Record<string, GroupKeyRef> => {
+  const key: Record<string, GroupKeyRef> = {};
+  for (const [alias, field] of Object.entries(fields)) key[alias] = createGroupKey(field);
+  return key;
+};
+
+const parseCount = (value: unknown): number => {
+  const parsed = typeof value === "bigint" ? Number(value) : Number(value);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new Error("COUNT exceeds Number.MAX_SAFE_INTEGER; use countBig() instead");
+  }
+  return parsed;
+};
+
+const parseBigInt = (value: unknown): bigint | null =>
+  value == null ? null : BigInt(value as string | number | bigint);
+
+const aggregateRef = <V>(alias: string, source: HavingExpr["source"]): Aggregate<V> =>
   ({
-    alias: "",
-    operator,
-    value: 0,
-    and: (other) => combineHaving("AND", combineHaving(operator, left, right), other),
-    or: (other) => combineHaving("OR", combineHaving(operator, left, right), other),
-  }) as HavingExpr;
+    [AGGREGATE]: true as const,
+    alias,
+    eq: (value: HavingValue) => havingExpr(alias, "=", value, source),
+    ne: (value: HavingValue) => havingExpr(alias, "<>", value, source),
+    gt: (value: HavingValue) => havingExpr(alias, ">", value, source),
+    gte: (value: HavingValue) => havingExpr(alias, ">=", value, source),
+    lt: (value: HavingValue) => havingExpr(alias, "<", value, source),
+    lte: (value: HavingValue) => havingExpr(alias, "<=", value, source),
+    asc: () => makeSort(alias, "ASC"),
+    desc: () => makeSort(alias, "DESC"),
+    nullsFirst: () => makeSort(alias, "ASC", "first"),
+    nullsLast: () => makeSort(alias, "ASC", "last"),
+  }) as Aggregate<V>;
 
 const makeAggregate = <V>(
   kind: AggregateKind,
@@ -104,18 +201,27 @@ const makeAggregate = <V>(
 
   switch (kind) {
     case "count":
-      expression = { fragment: sql`COUNT(*)::int` };
+      expression = { fragment: sql`COUNT(*)::int8` };
+      decoder = parseCount;
       break;
     case "countBig":
       expression = { fragment: sql`COUNT(*)` };
-      decoder = (value) => (value == null ? null : BigInt(value as string));
+      decoder = parseBigInt;
       break;
     case "countDistinct":
-      expression = { fragment: sql`COUNT(DISTINCT ${sql(field as string)})::int` };
+      expression = { fragment: sql`COUNT(DISTINCT ${sql(field as string)})::int8` };
+      decoder = parseCount;
       break;
-    case "sum":
-      expression = { fragment: sql`SUM(${sql(field as string)})` };
+    case "sum": {
+      const type = field ? (state.columnType?.(field) ?? "other") : "other";
+      if (type === "int" || type === "bigint") {
+        expression = { fragment: sql`SUM(${sql(field as string)})::int8` };
+        decoder = parseBigInt;
+      } else {
+        expression = { fragment: sql`SUM(${sql(field as string)})` };
+      }
       break;
+    }
     case "avg":
       expression = { fragment: sql`AVG(${sql(field as string)})` };
       break;
@@ -130,17 +236,7 @@ const makeAggregate = <V>(
   state.expressions[alias] = expression;
   if (decoder) state.decoders[alias] = decoder;
 
-  const aggregate = {
-    [AGGREGATE]: true as const,
-    alias,
-    eq: (value: number) => havingExpr(alias, "=", value),
-    ne: (value: number) => havingExpr(alias, "<>", value),
-    gt: (value: number) => havingExpr(alias, ">", value),
-    gte: (value: number) => havingExpr(alias, ">=", value),
-    lt: (value: number) => havingExpr(alias, "<", value),
-    lte: (value: number) => havingExpr(alias, "<=", value),
-  } as Aggregate<V>;
-  return aggregate;
+  return aggregateRef<V>(alias, "aggregate");
 };
 
 const fieldFromSelector = <T extends Row>(
@@ -221,45 +317,136 @@ const compileHaving = (
     const operator = sql.unsafe(expr.operator);
     return sql`(${left}) ${operator} (${right})`;
   }
-  const expression = expressions[expr.alias];
-  if (!expression) throw new Error(`Unknown aggregate alias ${expr.alias}`);
-  return sql`${expression.fragment} ${sql.unsafe(expr.operator)} ${expr.value}`;
+  if (expr.source === "aggregate") {
+    const expression = expressions[expr.alias];
+    if (!expression) throw new Error(`Unknown aggregate alias ${expr.alias}`);
+    return sql`${expression.fragment} ${sql.unsafe(expr.operator)} ${expr.value}`;
+  }
+  return sql`${sql(expr.alias)} ${sql.unsafe(expr.operator)} ${expr.value}`;
+};
+
+const compileOrder = (
+  entries: readonly AggregateSort[],
+  sql: Sql<Record<string, unknown>>
+): SqlFragment => {
+  const fragments = entries.map((entry) => {
+    const direction = sql.unsafe(entry.direction);
+    const nulls = entry.nulls
+      ? sql.unsafe(` NULLS ${entry.nulls === "first" ? "FIRST" : "LAST"}`)
+      : sql``;
+    return sql`${sql(entry.alias)} ${direction}${nulls}`;
+  });
+  return fragments.reduce((acc, item, index) => (index === 0 ? item : sql`${acc}, ${item}`), sql``);
 };
 
 type GroupSpec =
   | { kind: "key"; field: string; alias: string }
   | { kind: "aggregate"; alias: string; output: string; decoder?: (value: unknown) => unknown };
 
-export class LinqGroupedResult<T extends Row, Result> {
+type ResultValue<S> = S extends Aggregate<infer V> ? V : S;
+
+export type GroupResultValues<Shape> = { [P in keyof Shape]: ResultValue<Shape[P]> };
+
+export type GroupResultProxy<Shape> = {
+  [P in keyof Shape]: Shape[P] extends Aggregate<infer V> ? Aggregate<V> : GroupKeyRef;
+};
+
+const makeResultProxy = <Shape>(specs: readonly GroupSpec[]): GroupResultProxy<Shape> => {
+  const proxy: Record<string, unknown> = {};
+  for (const spec of specs) {
+    proxy[spec.alias] =
+      spec.kind === "key" ? createGroupKey(spec.field) : aggregateRef(spec.output, "aggregate");
+  }
+  return proxy as GroupResultProxy<Shape>;
+};
+
+const resultValues = <Result>(
+  specs: readonly GroupSpec[],
+  rows: Record<string, unknown>[]
+): Result[] =>
+  rows.map((row) => {
+    const output: Record<string, unknown> = {};
+    for (const spec of specs) {
+      output[spec.alias] =
+        spec.kind === "key"
+          ? row[spec.field as keyof typeof row]
+          : (spec.decoder?.(row[spec.output]) ?? row[spec.output]);
+    }
+    return output as Result;
+  });
+
+export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
   constructor(
     private readonly table: Table<T, SelectKeys<T>, T>,
     private readonly keyFields: readonly string[],
     private readonly specs: readonly GroupSpec[],
     private readonly aggregates: Record<string, SqlExpression<unknown>>,
-    private readonly having?: HavingExpr,
-    private readonly order?: { alias: string; direction: "ASC" | "DESC" }
+    private readonly state: GroupState,
+    private readonly havingValue?: HavingExpr,
+    private readonly order: readonly AggregateSort[] = []
   ) {}
+
+  having(
+    predicate: (r: GroupResultProxy<Shape>) => HavingExpr
+  ): LinqGroupedResult<T, Result, Shape> {
+    const proxy = makeResultProxy<Shape>(this.specs);
+    return new LinqGroupedResult(
+      this.table,
+      this.keyFields,
+      this.specs,
+      this.aggregates,
+      this.state,
+      predicate(proxy),
+      this.order
+    );
+  }
+
+  orderBy(
+    selector: (r: GroupResultProxy<Shape>) => AggregateSort | readonly AggregateSort[]
+  ): LinqGroupedResult<T, Result, Shape> {
+    return this.withOrder(selector, false);
+  }
+
+  orderByDescending(
+    selector: (r: GroupResultProxy<Shape>) => AggregateSort | readonly AggregateSort[]
+  ): LinqGroupedResult<T, Result, Shape> {
+    return this.withOrder(selector, true);
+  }
+
+  private withOrder(
+    selector: (r: GroupResultProxy<Shape>) => AggregateSort | readonly AggregateSort[],
+    descending: boolean
+  ): LinqGroupedResult<T, Result, Shape> {
+    const proxy = makeResultProxy<Shape>(this.specs);
+    const value = selector(proxy);
+    const entries = (Array.isArray(value) ? value : [value]).map((entry) => {
+      if (!isAggregateSort(entry)) {
+        throw new Error("Group ORDER BY must use an aggregate or key sort term");
+      }
+      return descending ? makeSort(entry.alias, "DESC", entry.nulls) : entry;
+    });
+    return new LinqGroupedResult(
+      this.table,
+      this.keyFields,
+      this.specs,
+      this.aggregates,
+      this.state,
+      this.havingValue,
+      [...this.order, ...entries]
+    );
+  }
 
   async findMany(): Promise<Array<Result>> {
     const sql = this.table.getSql();
     let grouped = this.table.groupBy(this.keyFields as never, this.aggregates as never);
-    if (this.having) grouped = grouped.having(compileHaving(this.having, sql, this.aggregates));
-    if (this.order) {
-      grouped = grouped.orderByRaw(
-        sql`${sql(this.order.alias)} ${sql.unsafe(this.order.direction)}`
-      );
+    if (this.havingValue) {
+      grouped = grouped.having(compileHaving(this.havingValue, sql, this.aggregates));
     }
-    const rows = await grouped.findMany();
-    return rows.map((row) => {
-      const output: Record<string, unknown> = {};
-      for (const spec of this.specs) {
-        output[spec.alias] =
-          spec.kind === "key"
-            ? row[spec.field as keyof typeof row]
-            : (spec.decoder?.(row[spec.output]) ?? row[spec.output]);
-      }
-      return output as Result;
-    });
+    if (this.order.length) {
+      grouped = grouped.orderByRaw(compileOrder(this.order, sql));
+    }
+    const rows = (await grouped.findMany()) as Record<string, unknown>[];
+    return resultValues<Result>(this.specs, rows);
   }
 
   async findFirst(): Promise<Result | null> {
@@ -283,12 +470,14 @@ export class LinqGroupedQuery<T extends Row, K> {
     private readonly createRowProxy: (fields: ReadonlySet<string>) => RowProxy<T>,
     private readonly state: GroupState = { expressions: {}, decoders: {}, next: 0 },
     private readonly havingExpr?: HavingExpr,
-    private readonly order?: { alias: string; direction: "ASC" | "DESC" }
+    private readonly order: readonly AggregateSort[] = [],
+    private readonly columnMap?: Readonly<Record<string, string>>
   ) {}
 
-  having(predicate: (g: GroupProxy<T, K>) => HavingExpr): LinqGroupedQuery<T, K> {
-    const sql = this.table.getSql();
-    const proxy = makeGroupProxy(this.state, this.key, this.fields, this.createRowProxy, sql);
+  private nextQuery(
+    havingExpr: HavingExpr | undefined,
+    order: readonly AggregateSort[]
+  ): LinqGroupedQuery<T, K> {
     return new LinqGroupedQuery(
       this.table,
       this.keyFields,
@@ -296,35 +485,86 @@ export class LinqGroupedQuery<T extends Row, K> {
       this.fields,
       this.createRowProxy,
       this.state,
-      predicate(proxy),
-      this.order
+      havingExpr,
+      order,
+      this.columnMap
     );
   }
 
-  orderByDescending(selector: (g: GroupProxy<T, K>) => Aggregate<unknown>): LinqGroupedQuery<T, K> {
+  having(predicate: (g: GroupProxy<T, K>) => HavingExpr): LinqGroupedQuery<T, K> {
     const sql = this.table.getSql();
-    const proxy = makeGroupProxy(this.state, this.key, this.fields, this.createRowProxy, sql);
-    const aggregate = selector(proxy);
-    return new LinqGroupedQuery(
-      this.table,
-      this.keyFields,
+    const proxy = makeGroupProxy(
+      this.state,
       this.key,
       this.fields,
       this.createRowProxy,
-      this.state,
-      this.havingExpr,
-      { alias: aggregate.alias, direction: "DESC" }
+      sql,
+      this.columnMap
     );
+    return this.nextQuery(predicate(proxy), this.order);
+  }
+
+  orderBy(
+    selector: (g: GroupProxy<T, K>) => AggregateSortInput | readonly AggregateSortInput[]
+  ): LinqGroupedQuery<T, K> {
+    const sql = this.table.getSql();
+    const proxy = makeGroupProxy(
+      this.state,
+      this.key,
+      this.fields,
+      this.createRowProxy,
+      sql,
+      this.columnMap
+    );
+    const value = selector(proxy);
+    const entries = (Array.isArray(value) ? value : [value]).map((entry) =>
+      isAggregate(entry) ? makeSort(entry.alias, "ASC") : entry
+    );
+    if (!entries.every(isAggregateSort)) {
+      throw new Error("Group ORDER BY must use an aggregate sort term");
+    }
+    return this.nextQuery(this.havingExpr, [...this.order, ...entries]);
+  }
+
+  orderByDescending(
+    selector: (g: GroupProxy<T, K>) => AggregateSortInput | readonly AggregateSortInput[]
+  ): LinqGroupedQuery<T, K> {
+    const sql = this.table.getSql();
+    const proxy = makeGroupProxy(
+      this.state,
+      this.key,
+      this.fields,
+      this.createRowProxy,
+      sql,
+      this.columnMap
+    );
+    const value = selector(proxy);
+    const entries = (Array.isArray(value) ? value : [value]).map((entry) => {
+      const sort = isAggregate(entry)
+        ? makeSort(entry.alias, "DESC")
+        : isAggregateSort(entry)
+          ? entry
+          : undefined;
+      if (!sort) {
+        throw new Error("Group ORDER BY must use an aggregate sort term");
+      }
+      return makeSort(sort.alias, "DESC", sort.nulls);
+    });
+    return this.nextQuery(this.havingExpr, [...this.order, ...entries]);
   }
 
   select<TResult extends Record<string, unknown>>(
     selector: (g: GroupProxy<T, K>) => TResult
-  ): LinqGroupedResult<
-    T,
-    { [P in keyof TResult]: TResult[P] extends Aggregate<infer V> ? V : TResult[P] }
-  > {
+  ): LinqGroupedResult<T, GroupResultValues<TResult>, TResult> {
     const sql = this.table.getSql();
-    const proxy = makeGroupProxy(this.state, this.key, this.fields, this.createRowProxy, sql);
+    const proxy = makeGroupProxy(
+      this.state,
+      this.key,
+      this.fields,
+      this.createRowProxy,
+      sql,
+      this.columnMap
+    );
     const result = selector(proxy);
     const specs: GroupSpec[] = [];
 
@@ -339,9 +579,14 @@ export class LinqGroupedQuery<T extends Row, K> {
       }
     }
 
-    return new LinqGroupedResult<
-      T,
-      { [P in keyof TResult]: TResult[P] extends Aggregate<infer V> ? V : TResult[P] }
-    >(this.table, this.keyFields, specs, this.state.expressions, this.havingExpr, this.order);
+    return new LinqGroupedResult<T, GroupResultValues<TResult>, TResult>(
+      this.table,
+      this.keyFields,
+      specs,
+      this.state.expressions,
+      this.state,
+      this.havingExpr,
+      this.order
+    );
   }
 }

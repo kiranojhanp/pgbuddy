@@ -1,6 +1,6 @@
 import type { Sql } from "postgres";
 import { z } from "zod";
-import { and, andJoin, eq, or, PgBuddyClient, QueryError, type RowProxy } from "../../src";
+import { and, andJoin, eq, joinSql, or, PgBuddyClient, QueryError, type RowProxy } from "../../src";
 import { startPglite } from "../helpers/pglite";
 
 const UserSchema = z.object({
@@ -266,25 +266,25 @@ describe("LINQ-style where", () => {
 
   test("supports relation quantifiers", async () => {
     const somePublished = await usersWithPosts()
-      .where((u) => u.posts.some((p) => p.published.eq(true)))
+      .where((u) => u.posts.any((p) => p.published.isTrue()))
       .orderBy((u) => u.id)
       .findMany();
     expect(somePublished.map((row) => row.id)).toEqual([1, 2, 3]);
 
     const nonePublished = await usersWithPosts()
-      .where((u) => u.posts.none((p) => p.published.eq(true)))
+      .where((u) => u.posts.none((p) => p.published.isTrue()))
       .orderBy((u) => u.id)
       .findMany();
     expect(nonePublished.map((row) => row.id)).toEqual([4]);
 
     const allPublished = await usersWithPosts()
-      .where((u) => u.posts.every((p) => p.published.eq(true)))
+      .where((u) => u.posts.all((p) => p.published.isTrue()))
       .orderBy((u) => u.id)
       .findMany();
     expect(allPublished.map((row) => row.id)).toEqual([2, 3]);
 
     const noneFlagged = await usersWithPosts()
-      .where((u) => u.posts.none((p) => p.flagged.eq(true)))
+      .where((u) => u.posts.none((p) => p.flagged.isTrue()))
       .orderBy((u) => u.id)
       .findMany();
     expect(noneFlagged.map((row) => row.id)).toEqual([1, 2]);
@@ -297,8 +297,8 @@ describe("LINQ-style where", () => {
       .findMany();
 
     expect(grouped).toEqual([
-      { status: "active", count: 3, totalAge: "87" },
-      { status: "inactive", count: 1, totalAge: "45" },
+      { status: "active", count: 3, totalAge: 87n },
+      { status: "inactive", count: 1, totalAge: 45n },
     ]);
 
     const filtered = await users()
@@ -320,73 +320,111 @@ describe("LINQ-style where", () => {
       .select((g) => ({ status: g.key.status, active: g.key.active, count: g.count() }))
       .findMany();
     expect(composite).toHaveLength(3);
+
+    const projected = await users()
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
+      .having((r) => r.count.gt(1))
+      .orderBy((r) => r.totalAge.desc())
+      .findMany();
+    expect(projected).toEqual([{ status: "active", count: 3, totalAge: 87n }]);
   });
 
   test("supports table-object joins", async () => {
     const rows = await users()
-      .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
-      .where((u) => u.email.eq("ada@example.com"))
+      .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
       .findMany();
 
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.posts.published)).toEqual([true, false]);
 
-    const keyed = await users()
-      .innerJoin(
-        posts(),
-        (u) => u.id,
-        (p) => p.user_id
-      )
-      .where((u) => u.email.eq("grace@example.com"))
-      .findMany();
-    expect(keyed).toHaveLength(1);
-
     const aliased = await users()
-      .innerJoin(posts().as("p"), (u, p) => andJoin(u.id.eq(p.user_id), p.published.eq(true)))
-      .where((u) => u.email.eq("ada@example.com"))
+      .innerJoin(posts().as("p"), ({ linq_users, p }) =>
+        andJoin(linq_users.id.eq(p.user_id), p.published.isTrue())
+      )
+      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
       .findMany();
     expect(aliased).toHaveLength(1);
     expect(aliased[0]?.p.published).toBe(true);
 
     const scoped = await users()
-      .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
-      .where((_u, p) => p.published.eq(true))
-      .orderBy((_u, p) => p.id)
+      .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .where(({ posts }) => posts.published.isTrue())
+      .orderBy(({ posts }) => posts.id)
       .findMany();
     expect(scoped.map((row) => row.posts.id)).toEqual([1, 3, 4]);
 
     const projected = await users()
-      .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
-      .where((u) => u.email.eq("ada@example.com"))
-      .orderBy((_u, p) => p.id)
-      .select((u, p) => ({ userId: u.id, postId: p.id, published: p.published }))
+      .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
+      .orderBy(({ posts }) => posts.id.desc())
+      .select(({ linq_users, posts }) => ({
+        userId: linq_users.id,
+        postId: posts.id,
+        published: posts.published,
+      }))
       .findMany();
     expect(projected).toEqual([
-      { userId: 1, postId: 1, published: true },
       { userId: 1, postId: 2, published: false },
+      { userId: 1, postId: 1, published: true },
     ]);
 
     const rawJoin = await users()
       .innerJoin(
         posts().as("posts"),
-        (u, p, q) => q`${u.id} = ${p.user_id} AND ${p.published} = ${true}`
+        ({ linq_users, posts }) =>
+          joinSql`${linq_users.id} = ${posts.user_id} AND ${posts.published} = ${true}`
       )
-      .where((u) => u.email.eq("ada@example.com"))
+      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
       .findMany();
     expect(rawJoin).toHaveLength(1);
     expect(rawJoin[0]?.posts.id).toBe(1);
 
     const right = await users()
-      .rightJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
-      .where((_u, p) => p.user_id.eq(99))
+      .rightJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .where(({ posts }) => posts.user_id.eq(99))
       .findMany();
     expect(right).toHaveLength(1);
     expect(right[0]?.email).toBeNull();
 
     const full = await users()
-      .fullJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
+      .fullJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
       .findMany();
     expect(full).toHaveLength(6);
+
+    const selfJoin = await users()
+      .leftJoin(users().as("other"), ({ linq_users, other }) => linq_users.id.eq(other.id))
+      .findMany();
+    expect(selfJoin).toHaveLength(4);
+
+    expect(() =>
+      users().innerJoin(users(), ({ linq_users, other }) => linq_users.id.eq(other.id))
+    ).toThrow(QueryError);
+  });
+
+  test("supports column sort terms", async () => {
+    const rows = await users()
+      .orderBy((u) => [u.active.desc(), u.id.desc()])
+      .findMany();
+    expect(rows.map((row) => row.id)).toEqual([2, 1, 4, 3]);
+
+    const { text } = users()
+      .orderBy((u) => [u.last_login.nullsLast(), u.id.desc()])
+      .toSQL();
+    expect(text).toContain("NULLS LAST");
+    expect(text).toContain("DESC");
+  });
+
+  test("supports whereIf", async () => {
+    const search: string | undefined = "ada";
+    const filtered = await users()
+      .whereIf(search, (u, value) => u.email.icontains(value))
+      .whereIf(undefined, (u) => u.status.eq("inactive"))
+      .whereIf(18, (u, value) => u.age.gte(value))
+      .orderBy((u) => u.id)
+      .findMany();
+    expect(filtered.map((row) => row.id)).toEqual([1]);
   });
 
   test("supports reusable filters and dynamic lists", async () => {
@@ -484,11 +522,31 @@ describe("LINQ-style where", () => {
       ).toThrow(QueryError);
     });
 
+    test("rejects mixed and/or chains", () => {
+      expect(() =>
+        users().where((u) => u.status.eq("active").and(u.age.gte(18)).or(u.status.eq("inactive")))
+      ).toThrow(QueryError);
+    });
+
+    test("supports isTrue and isFalse", async () => {
+      const active = await users()
+        .where((u) => u.active.isTrue())
+        .orderBy((u) => u.id)
+        .findMany();
+      expect(active.map((row) => row.id)).toEqual([1, 2]);
+
+      const inactive = await users()
+        .where((u) => u.active.isFalse())
+        .orderBy((u) => u.id)
+        .findMany();
+      expect(inactive.map((row) => row.id)).toEqual([3, 4]);
+    });
+
     test("allows predicates reused in the same lambda", async () => {
       const rows = await users()
         .where((u) => {
           const active = u.status.eq("active");
-          return active.and(u.age.gte(18)).or(active.and(u.age.lt(18)));
+          return or(active.and(u.age.gte(18)), active.and(u.age.lt(18)));
         })
         .orderBy([{ column: "id", direction: "ASC" }])
         .findMany();

@@ -1,7 +1,7 @@
 import type { Row } from "postgres";
 import { Errors, QueryError } from "../errors";
-import { isColumnLike, isPredicate, type Predicate } from "../predicates";
-import { createColumn } from "./columns";
+import { type AnyPredicate, isColumnLike, isPredicate } from "../predicates";
+import { createColumn, isSortTerm } from "./columns";
 import { assertScopeComplete, PredicateScope, runInScope } from "./predicate-scope";
 import type { RowProxy } from "./types";
 
@@ -10,7 +10,7 @@ type ProxyCache = {
   selector?: RowProxy<Row>;
 };
 
-export type RelationQuantifier = "some" | "none" | "every";
+export type RelationQuantifier = "any" | "none" | "all";
 export type RelationAccessor = (
   kind: RelationQuantifier,
   refine?: (row: unknown) => unknown
@@ -38,9 +38,13 @@ export function createRowProxy<T extends Row>(
         const relation = relations.get(key);
         if (relation) {
           return {
-            some: (refine?: (row: unknown) => unknown) => relation("some", refine),
+            any: (refine?: (row: unknown) => unknown) => relation("any", refine),
+            /** @deprecated Use any(). */
+            some: (refine?: (row: unknown) => unknown) => relation("any", refine),
             none: (refine?: (row: unknown) => unknown) => relation("none", refine),
-            every: (refine?: (row: unknown) => unknown) => relation("every", refine),
+            all: (refine?: (row: unknown) => unknown) => relation("all", refine),
+            /** @deprecated Use all(). */
+            every: (refine?: (row: unknown) => unknown) => relation("all", refine),
           };
         }
 
@@ -90,6 +94,41 @@ export function evaluateColumnSelector<T extends Row>(
   throw new QueryError(Errors.WHERE.INVALID_CALLBACK, { code: "INVALID_WHERE" });
 }
 
+export type EvaluatedSort = {
+  column: string;
+  direction: "ASC" | "DESC";
+  nulls?: "first" | "last";
+};
+
+/**
+ * Evaluate an order selector. A bare column sorts ascending; `.desc()` and
+ * friends return sort terms. Arrays preserve the given key order.
+ */
+export function evaluateOrderSelector<T extends Row>(
+  fn: (row: RowProxy<T>) => unknown,
+  fields: ReadonlySet<string>
+): EvaluatedSort[] {
+  const value = fn(createRowProxy<T>(fields, false));
+  const entries = Array.isArray(value) ? value : [value];
+  if (entries.length === 0) {
+    throw new QueryError(Errors.WHERE.INVALID_SORT, { code: "INVALID_SORT" });
+  }
+
+  return entries.map((entry) => {
+    if (isColumnLike(entry)) {
+      return { column: entry.field, direction: "ASC" as const };
+    }
+    if (isSortTerm(entry)) {
+      return {
+        column: entry.field,
+        direction: entry.direction ?? "ASC",
+        ...(entry.nulls ? { nulls: entry.nulls } : {}),
+      };
+    }
+    throw new QueryError(Errors.WHERE.INVALID_SORT, { code: "INVALID_SORT" });
+  });
+}
+
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   return (
     (typeof value === "object" || typeof value === "function") &&
@@ -98,12 +137,12 @@ function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
   );
 }
 
-function normalizeResult<T extends Row>(value: unknown): Predicate<T> {
+function normalizeResult<T extends Row>(value: unknown): AnyPredicate<T> {
   if (isColumnLike(value)) {
     throw new QueryError(Errors.WHERE.INVALID_COLUMN_USE, { code: "INVALID_WHERE" });
   }
 
-  if (isPredicate(value)) return value as Predicate<T>;
+  if (isPredicate(value)) return value as AnyPredicate<T>;
 
   throw new QueryError(Errors.WHERE.INVALID_CALLBACK, { code: "INVALID_WHERE" });
 }
@@ -135,10 +174,10 @@ export function evaluateProjectionSelector<T extends Row>(
 }
 
 export function evaluateWhere<T extends Row, P = RowProxy<T>>(
-  fn: (row: P) => Predicate<T>,
+  fn: (row: P) => AnyPredicate<T>,
   fields: ReadonlySet<string>,
   relations?: ReadonlyMap<string, RelationAccessor>
-): Predicate<T> {
+): AnyPredicate<T> {
   const scope = new PredicateScope();
 
   return runInScope(scope, () => {

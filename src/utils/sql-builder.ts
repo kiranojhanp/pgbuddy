@@ -1,7 +1,7 @@
 import type { Row, Sql } from "postgres";
 import { Errors, QueryError } from "../errors";
 import { isSqlParam } from "../params";
-import { getPredicateNode, isPredicate, type Predicate, type WhereInput } from "../predicates";
+import { type AnyPredicate, getPredicateNode, isPredicate, type WhereInput } from "../predicates";
 import type {
   ColumnCodecs,
   LikePattern,
@@ -170,7 +170,7 @@ export function buildWhereInputs<T extends Row>(
 /** @internal Build a standalone predicate fragment for terminals. */
 export function buildPredicateFragment<T extends Row>(
   sql: Sql<Record<string, unknown>>,
-  predicate: Predicate<T>,
+  predicate: AnyPredicate<T>,
   options?: NameOptions
 ): SqlFragment {
   return buildPredicate(sql, predicate, options);
@@ -183,7 +183,7 @@ function buildWhereInputExpression<T extends Row>(
   topLevel = false
 ): SqlFragment | null {
   if (isPredicate(input)) {
-    return buildPredicate(sql, input as Predicate<T>, options, !topLevel);
+    return buildPredicate(sql, input as AnyPredicate<T>, options, !topLevel);
   }
 
   if (Array.isArray(input)) {
@@ -196,7 +196,7 @@ function buildWhereInputExpression<T extends Row>(
 
 function buildPredicate<T extends Row>(
   sql: Sql<Record<string, unknown>>,
-  predicate: Predicate<T>,
+  predicate: AnyPredicate<T>,
   options?: NameOptions,
   parenthesize = true
 ): SqlFragment {
@@ -228,6 +228,11 @@ function buildPredicate<T extends Row>(
     case "null": {
       const field = normalizeIdentifier(node.field, options, "where");
       return node.negated ? sql`${sql(field)} IS NOT NULL` : sql`${sql(field)} IS NULL`;
+    }
+
+    case "boolean": {
+      const field = normalizeIdentifier(node.field, options, "where");
+      return node.value ? sql`${sql(field)} IS TRUE` : sql`${sql(field)} IS FALSE`;
     }
 
     case "like": {

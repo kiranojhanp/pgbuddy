@@ -2,7 +2,14 @@ import type { Row, Sql } from "postgres";
 import { type DeferredQuery, deferredQuery } from "./deferred";
 import { Errors, QueryError } from "./errors";
 import { isSqlParam } from "./params";
-import { gt, isPredicate, lt, type Predicate, rawPredicate, type WhereInput } from "./predicates";
+import {
+  type AnyPredicate,
+  gt,
+  isPredicate,
+  lt,
+  rawPredicate,
+  type WhereInput,
+} from "./predicates";
 import type {
   AggregateOptions,
   AggregateResult,
@@ -177,6 +184,17 @@ const HAVING_OPERATORS: Record<HavingOperator, string> = {
   lt: "<",
   lte: "<=",
 };
+
+function parseSafeCount(value: unknown): number {
+  const parsed = Number(value ?? 0);
+  if (!Number.isSafeInteger(parsed)) {
+    throw new QueryError(
+      "COUNT exceeds Number.MAX_SAFE_INTEGER; use a bigint count or narrow the query",
+      { code: "INVALID_AGGREGATE" }
+    );
+  }
+  return parsed;
+}
 
 function buildHavingFragment<X extends ComputedMap>(
   sql: Sql<Record<string, unknown>>,
@@ -1848,11 +1866,11 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     const max = options.max ?? [];
 
     if (options.count) {
-      parts.push(this.sql`COUNT(*)::int`);
+      parts.push(this.sql`COUNT(*)::int8`);
     }
 
     for (const column of countDistinct) {
-      parts.push(this.sql`COUNT(DISTINCT ${this.sql(this.resolveColumn(column) as never)})::int`);
+      parts.push(this.sql`COUNT(DISTINCT ${this.sql(this.resolveColumn(column) as never)})::int8`);
     }
     for (const column of sum) {
       parts.push(this.sql`SUM(${this.sql(this.resolveColumn(column) as never)})`);
@@ -1898,12 +1916,12 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     let index = 0;
 
     if (options.count) {
-      result.count = Number(row[index]);
+      result.count = parseSafeCount(row[index]);
       index += 1;
     }
 
     for (const column of countDistinct) {
-      result.countDistinct[column] = Number(row[index]);
+      result.countDistinct[column] = parseSafeCount(row[index]);
       index += 1;
     }
     for (const column of sum) {
@@ -1963,7 +1981,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       : selectWhere;
     const selectQuery = this.buildSelectQuery(options?.computed, selectWhere);
     const countQuery = this.sql<Array<{ count: number }>>`
-      SELECT COUNT(*)::int AS count
+      SELECT COUNT(*)::int8 AS count
       FROM ${this.sql(this.tableName)}
       ${countWhere}
     `;
@@ -1979,7 +1997,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
 
     return {
       rows: this.decodeRows(rawRows) as Array<SelectFields<T, K>[0] & ComputedResult<X>>,
-      total: Number(countRows[0]?.count ?? 0),
+      total: parseSafeCount(countRows[0]?.count),
     };
   }
 
@@ -1991,7 +2009,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
             FROM ${this.sql(this.tableName)}
             ${buildWhereInputs(this.sql, this.whereInputs, this.nameOptions())}
         `,
-      (rows) => parseInt((rows as Array<{ count: string }>)[0]?.count ?? "0", 10)
+      (rows) => parseSafeCount((rows as Array<{ count: string }>)[0]?.count)
     );
   }
 
@@ -2062,7 +2080,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   }
 
   /** True when no row in the current query fails the predicate (SQL null fails). */
-  async allWhere(predicate: Predicate<T>): Promise<boolean> {
+  async allWhere(predicate: AnyPredicate<T>): Promise<boolean> {
     const options = this.nameOptions();
     const where = buildWhereExpression(this.sql, this.whereInputs, options);
     const predicateFragment = buildPredicateFragment(this.sql, predicate, options);

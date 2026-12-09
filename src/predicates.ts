@@ -40,6 +40,11 @@ export type PredicateNode<T extends Row> =
       negated: boolean;
     }
   | {
+      type: "boolean";
+      field: keyof T & string;
+      value: boolean;
+    }
+  | {
       type: "like";
       field: keyof T & string;
       operator: LikeOperator;
@@ -62,11 +67,11 @@ export type PredicateNode<T extends Row> =
     }
   | {
       type: "and" | "or";
-      predicates: readonly Predicate<T>[];
+      predicates: readonly AnyPredicate<T>[];
     }
   | {
       type: "not";
-      predicate: Predicate<T>;
+      predicate: AnyPredicate<T>;
     }
   | {
       type: "operator";
@@ -95,12 +100,29 @@ export type PredicateNode<T extends Row> =
  *   .findMany();
  * ```
  */
-export interface Predicate<T extends Row> {
+export interface PredicateBase<T extends Row> {
   readonly [PREDICATE]: PredicateNode<T>;
-  and(other: Predicate<T>): Predicate<T>;
-  or(other: Predicate<T>): Predicate<T>;
   not(): Predicate<T>;
 }
+
+/** A predicate that may start an AND or an OR chain. */
+export interface Predicate<T extends Row> extends PredicateBase<T> {
+  and(other: AnyPredicate<T>): AndPredicate<T>;
+  or(other: AnyPredicate<T>): OrPredicate<T>;
+}
+
+/** An AND chain; use `or(...)` to group it with an OR branch. */
+export interface AndPredicate<T extends Row> extends PredicateBase<T> {
+  and(other: AnyPredicate<T>): AndPredicate<T>;
+}
+
+/** An OR chain; use `and(...)` to group it with an AND branch. */
+export interface OrPredicate<T extends Row> extends PredicateBase<T> {
+  or(other: AnyPredicate<T>): OrPredicate<T>;
+}
+
+/** Any predicate form accepted by `where`, `and`, `or`, and `not`. */
+export type AnyPredicate<T extends Row> = Predicate<T> | AndPredicate<T> | OrPredicate<T>;
 
 type ColumnLike = {
   readonly [COLUMN]: true;
@@ -114,7 +136,7 @@ type ColumnLike = {
  * - an array of `WhereCondition` objects
  * - a composable predicate from `eq`/`and`/`or`/...
  */
-export type WhereInput<T extends Row> = Partial<T> | WhereCondition<T>[] | Predicate<T>;
+export type WhereInput<T extends Row> = Partial<T> | WhereCondition<T>[] | AnyPredicate<T>;
 
 class PredicateImpl<T extends Row> implements Predicate<T> {
   readonly [PREDICATE]: PredicateNode<T>;
@@ -123,12 +145,12 @@ class PredicateImpl<T extends Row> implements Predicate<T> {
     this[PREDICATE] = node;
   }
 
-  and(other: Predicate<T>): Predicate<T> {
-    return andTwo(this, other);
+  and(other: AnyPredicate<T>): AndPredicate<T> {
+    return andTwo(this as unknown as Predicate<T>, other);
   }
 
-  or(other: Predicate<T>): Predicate<T> {
-    return orTwo(this, other);
+  or(other: AnyPredicate<T>): OrPredicate<T> {
+    return orTwo(this as unknown as Predicate<T>, other);
   }
 
   not(): Predicate<T> {
@@ -136,15 +158,63 @@ class PredicateImpl<T extends Row> implements Predicate<T> {
   }
 }
 
+class AndPredicateImpl<T extends Row> implements AndPredicate<T> {
+  readonly [PREDICATE]: PredicateNode<T>;
+
+  constructor(node: PredicateNode<T>) {
+    this[PREDICATE] = node;
+  }
+
+  and(other: AnyPredicate<T>): AndPredicate<T> {
+    return andTwo(this as unknown as Predicate<T>, other);
+  }
+
+  or(_other: AnyPredicate<T>): never {
+    throw new QueryError(Errors.WHERE.MIXED_LOGIC, { code: "INVALID_WHERE" });
+  }
+
+  not(): Predicate<T> {
+    return notPredicates(this as unknown as Predicate<T>);
+  }
+}
+
+class OrPredicateImpl<T extends Row> implements OrPredicate<T> {
+  readonly [PREDICATE]: PredicateNode<T>;
+
+  constructor(node: PredicateNode<T>) {
+    this[PREDICATE] = node;
+  }
+
+  and(_other: AnyPredicate<T>): never {
+    throw new QueryError(Errors.WHERE.MIXED_LOGIC, { code: "INVALID_WHERE" });
+  }
+
+  or(other: AnyPredicate<T>): OrPredicate<T> {
+    return orTwo(this as unknown as Predicate<T>, other);
+  }
+
+  not(): Predicate<T> {
+    return notPredicates(this as unknown as Predicate<T>);
+  }
+}
+
+type PredicateKind = "base" | "and" | "or";
+
 function createPredicate<T extends Row>(
   node: PredicateNode<T>,
   scope = currentScope(),
-  trusted = false
+  trusted = false,
+  kind: PredicateKind = "base"
 ): Predicate<T> {
-  const predicate = new PredicateImpl(node);
+  const predicate =
+    kind === "and"
+      ? new AndPredicateImpl<T>(node)
+      : kind === "or"
+        ? new OrPredicateImpl<T>(node)
+        : new PredicateImpl<T>(node);
   if (trusted) (predicate as { [TRUSTED]?: boolean })[TRUSTED] = true;
   registerTracked(predicate, scope);
-  return predicate;
+  return predicate as unknown as Predicate<T>;
 }
 
 /** Mark a predicate as created from typed column methods. */
@@ -174,14 +244,14 @@ export function isColumnLike(value: unknown): value is ColumnLike {
   );
 }
 
-function normalizePredicate<T extends Row>(value: Predicate<T>): Predicate<T> {
+function normalizePredicate<T extends Row>(value: AnyPredicate<T>): AnyPredicate<T> {
   if (isColumnLike(value)) {
     return value.toPredicate() as Predicate<T>;
   }
   return value;
 }
 
-export function getPredicateNode<T extends Row>(predicate: Predicate<T>): PredicateNode<T> {
+export function getPredicateNode<T extends Row>(predicate: AnyPredicate<T>): PredicateNode<T> {
   return predicate[PREDICATE];
 }
 
@@ -364,6 +434,16 @@ export function isNotNull<T extends Row, K extends keyof T & string>(field: K): 
   return createPredicate({ type: "null", field, negated: true });
 }
 
+/** `field IS TRUE`; NULL does not match. */
+export function isTrue<T extends Row, K extends keyof T & string>(field: K): Predicate<T> {
+  return createPredicate({ type: "boolean", field, value: true });
+}
+
+/** `field IS FALSE`; NULL does not match. */
+export function isFalse<T extends Row, K extends keyof T & string>(field: K): Predicate<T> {
+  return createPredicate({ type: "boolean", field, value: false });
+}
+
 /**
  * SQL `LIKE`, with wildcards in `value` interpreted as patterns. For literal
  * matching use `contains`, `startsWith` or `endsWith`, which escape wildcards.
@@ -450,8 +530,8 @@ export function notBetween<T extends Row, K extends keyof T & string>(
 }
 
 function combineTwoScopes<T extends Row>(
-  left: Predicate<T>,
-  right: Predicate<T>
+  left: AnyPredicate<T>,
+  right: AnyPredicate<T>
 ): ReturnType<typeof currentScope> {
   let scope = currentScope();
   const leftScope = trackedScope(left);
@@ -471,7 +551,7 @@ function combineTwoScopes<T extends Row>(
   return scope;
 }
 
-function andTwo<T extends Row>(left: Predicate<T>, right: Predicate<T>): Predicate<T> {
+function andTwo<T extends Row>(left: AnyPredicate<T>, right: AnyPredicate<T>): AndPredicate<T> {
   const scope = combineTwoScopes(left, right);
   const leftColumn = isColumnLike(left);
   const rightColumn = isColumnLike(right);
@@ -487,11 +567,12 @@ function andTwo<T extends Row>(left: Predicate<T>, right: Predicate<T>): Predica
   return createPredicate(
     { type: "and", predicates: [leftPredicate, rightPredicate] },
     scope,
-    trusted
+    trusted,
+    "and"
   );
 }
 
-function orTwo<T extends Row>(left: Predicate<T>, right: Predicate<T>): Predicate<T> {
+function orTwo<T extends Row>(left: AnyPredicate<T>, right: AnyPredicate<T>): OrPredicate<T> {
   const scope = combineTwoScopes(left, right);
   const leftColumn = isColumnLike(left);
   const rightColumn = isColumnLike(right);
@@ -507,12 +588,13 @@ function orTwo<T extends Row>(left: Predicate<T>, right: Predicate<T>): Predicat
   return createPredicate(
     { type: "or", predicates: [leftPredicate, rightPredicate] },
     scope,
-    trusted
+    trusted,
+    "or"
   );
 }
 
 /** Combine predicates with `AND`. With no operands this is the constant true. */
-export function andPredicates<T extends Row>(...values: Predicate<T>[]): Predicate<T> {
+export function andPredicates<T extends Row>(...values: AnyPredicate<T>[]): AndPredicate<T> {
   const scope = mergeTrackedScopes(values);
   const predicates = values.map((value) => normalizePredicate(value));
 
@@ -520,15 +602,20 @@ export function andPredicates<T extends Row>(...values: Predicate<T>[]): Predica
   for (const predicate of predicates) markTrackedConsumed(predicate);
 
   if (predicates.length === 0) {
-    return createPredicate({ type: "constant", value: true }, scope, true);
+    return createPredicate(
+      { type: "constant", value: true },
+      scope,
+      true,
+      "and"
+    ) as AndPredicate<T>;
   }
   const trusted = predicates.every(isPredicateTrusted);
 
-  return createPredicate({ type: "and", predicates }, scope, trusted);
+  return createPredicate({ type: "and", predicates }, scope, trusted, "and") as AndPredicate<T>;
 }
 
 /** Combine predicates with `OR`. With no operands this is the constant false. */
-export function orPredicates<T extends Row>(...values: Predicate<T>[]): Predicate<T> {
+export function orPredicates<T extends Row>(...values: AnyPredicate<T>[]): OrPredicate<T> {
   const scope = mergeTrackedScopes(values);
   const predicates = values.map((value) => normalizePredicate(value));
 
@@ -536,15 +623,15 @@ export function orPredicates<T extends Row>(...values: Predicate<T>[]): Predicat
   for (const predicate of predicates) markTrackedConsumed(predicate);
 
   if (predicates.length === 0) {
-    return createPredicate({ type: "constant", value: false }, scope, true);
+    return createPredicate({ type: "constant", value: false }, scope, true, "or") as OrPredicate<T>;
   }
   const trusted = predicates.every(isPredicateTrusted);
 
-  return createPredicate({ type: "or", predicates }, scope, trusted);
+  return createPredicate({ type: "or", predicates }, scope, trusted, "or") as OrPredicate<T>;
 }
 
 /** Negate a predicate with `NOT`. */
-export function notPredicates<T extends Row>(value: Predicate<T>): Predicate<T> {
+export function notPredicates<T extends Row>(value: AnyPredicate<T>): Predicate<T> {
   const scope = mergeTrackedScopes([value]);
   const predicate = normalizePredicate(value);
   markTrackedConsumed(value);
@@ -553,17 +640,17 @@ export function notPredicates<T extends Row>(value: Predicate<T>): Predicate<T> 
 }
 
 /** Combine predicates with `AND`. */
-export function and<T extends Row>(...predicates: Predicate<T>[]): Predicate<T> {
+export function and<T extends Row>(...predicates: AnyPredicate<T>[]): AndPredicate<T> {
   return andPredicates(...predicates);
 }
 
 /** Combine predicates with `OR`. */
-export function or<T extends Row>(...predicates: Predicate<T>[]): Predicate<T> {
+export function or<T extends Row>(...predicates: AnyPredicate<T>[]): OrPredicate<T> {
   return orPredicates(...predicates);
 }
 
 /** Negate a predicate with `NOT`. */
-export function not<T extends Row>(predicate: Predicate<T>): Predicate<T> {
+export function not<T extends Row>(predicate: AnyPredicate<T>): Predicate<T> {
   return notPredicates(predicate);
 }
 

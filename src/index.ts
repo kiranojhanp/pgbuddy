@@ -135,9 +135,24 @@ export {
   isUniqueViolation,
   PostgresErrorCodes,
 } from "./database-errors";
-export type { Aggregate, GroupProxy, HavingExpr } from "./linq/group";
+export type {
+  Aggregate,
+  AggregateSort,
+  AggregateSortInput,
+  GroupKeyRef,
+  GroupProxy,
+  GroupResultProxy,
+  GroupResultValues,
+  HavingExpr,
+} from "./linq/group";
 export { LinqGroupedQuery, LinqGroupedResult } from "./linq/group";
-export type { JoinColumn, JoinExpr, JoinRow, JoinTarget } from "./linq/join";
+export type {
+  JoinColumn,
+  JoinExpr,
+  JoinRow,
+  JoinSortTerm,
+  JoinTarget,
+} from "./linq/join";
 export { andJoin, joinSql, orJoin } from "./linq/join";
 export type {
   ArrayColumn,
@@ -150,9 +165,16 @@ export type {
   OrderedColumn,
   RowColumn,
   RowProxy,
+  SortColumn,
   TextColumn,
 } from "./linq/types";
-export type { Predicate, WhereInput } from "./predicates";
+export type {
+  AndPredicate,
+  AnyPredicate,
+  OrPredicate,
+  Predicate,
+  WhereInput,
+} from "./predicates";
 export {
   and,
   arrayContainedBy,

@@ -3,12 +3,25 @@ import type { ColumnMap, SqlFragment } from "../types";
 
 const JOIN_EXPR = Symbol("pgbuddy.joinExpr");
 const JOIN_COLUMN = Symbol("pgbuddy.joinColumn");
+const JOIN_SORT = Symbol("pgbuddy.joinSort");
 
 export interface JoinExpr {
   readonly [JOIN_EXPR]: true;
   and(other: JoinExpr): JoinExpr;
   or(other: JoinExpr): JoinExpr;
   not(): JoinExpr;
+}
+
+export interface JoinSortTerm {
+  readonly [JOIN_SORT]: true;
+  readonly alias: string;
+  readonly column: string;
+  readonly direction?: "ASC" | "DESC";
+  readonly nulls?: "first" | "last";
+  asc(): JoinSortTerm;
+  desc(): JoinSortTerm;
+  nullsFirst(): JoinSortTerm;
+  nullsLast(): JoinSortTerm;
 }
 
 export interface JoinColumn<V> {
@@ -24,6 +37,12 @@ export interface JoinColumn<V> {
   in(values: readonly V[]): JoinExpr;
   isNull(): JoinExpr;
   isNotNull(): JoinExpr;
+  isTrue(): JoinExpr;
+  isFalse(): JoinExpr;
+  asc(): JoinSortTerm;
+  desc(): JoinSortTerm;
+  nullsFirst(): JoinSortTerm;
+  nullsLast(): JoinSortTerm;
 }
 
 export type JoinRow<T extends Row> = {
@@ -73,6 +92,11 @@ export const isJoinColumn = (value: unknown): value is JoinColumn<unknown> =>
   value !== null &&
   (value as { [JOIN_COLUMN]?: unknown })[JOIN_COLUMN] === true;
 
+export const isJoinSortTerm = (value: unknown): value is JoinSortTerm =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { [JOIN_SORT]?: unknown })[JOIN_SORT] === true;
+
 const columnRef = (sql: Sql<Record<string, unknown>>, column: JoinColumn<unknown>): SqlFragment =>
   sql`${sql(column.alias)}.${sql(column.column)}`;
 
@@ -81,6 +105,23 @@ const compare = (left: JoinColumn<unknown>, operator: string, value: unknown): J
     const right = isJoinColumn(value) ? columnRef(sql, value) : sql`${value}`;
     return sql`${columnRef(sql, left)} ${sql.unsafe(operator)} ${right}`;
   });
+
+const makeJoinSort = (
+  alias: string,
+  column: string,
+  direction?: "ASC" | "DESC",
+  nulls?: "first" | "last"
+): JoinSortTerm => ({
+  [JOIN_SORT]: true as const,
+  alias,
+  column,
+  direction,
+  nulls,
+  asc: () => makeJoinSort(alias, column, "ASC", nulls),
+  desc: () => makeJoinSort(alias, column, "DESC", nulls),
+  nullsFirst: () => makeJoinSort(alias, column, direction, "first"),
+  nullsLast: () => makeJoinSort(alias, column, direction, "last"),
+});
 
 const makeColumn = (alias: string, column: string): JoinColumn<unknown> => {
   const handle = {
@@ -97,6 +138,12 @@ const makeColumn = (alias: string, column: string): JoinColumn<unknown> => {
       makeExpr((sql) => sql`${columnRef(sql, handle)} = ANY(${values as never})`),
     isNull: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS NULL`),
     isNotNull: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS NOT NULL`),
+    isTrue: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS TRUE`),
+    isFalse: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS FALSE`),
+    asc: () => makeJoinSort(alias, column, "ASC"),
+    desc: () => makeJoinSort(alias, column, "DESC"),
+    nullsFirst: () => makeJoinSort(alias, column, undefined, "first"),
+    nullsLast: () => makeJoinSort(alias, column, undefined, "last"),
   } as JoinColumn<unknown>;
   return handle;
 };

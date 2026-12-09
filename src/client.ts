@@ -19,7 +19,7 @@ import { Table } from "./table";
 import type { ColumnCodecs, ColumnMap, SelectKeys, SqlExpression, SqlFragment } from "./types";
 import { filteredExpr } from "./types";
 import { DEFAULT_MAX_TAKE, isValidIdentifier, isValidName } from "./utils";
-import { type RowFromSchema, type ZodRelations, ZodTable } from "./zod-table";
+import { type NamedZodSchema, type RowFromSchema, type ZodRelations, ZodTable } from "./zod-table";
 
 /**
  * Options shared by {@link PgBuddyClient} and {@link PgBuddyClient.table}.
@@ -649,16 +649,16 @@ export class PgBuddyClient {
     );
   }
 
-  table<S extends ZodObject<ZodRawShape>, R extends ZodRelations>(
-    tableName: string,
+  table<const Name extends string, S extends ZodObject<ZodRawShape>, R extends ZodRelations>(
+    tableName: Name,
     schema: S,
     options: PgBuddyClientOptions & { relations: R }
-  ): ZodTable<S, ["*"], RowFromSchema<S>, R>;
-  table<S extends ZodObject<ZodRawShape>>(
-    tableName: string,
+  ): ZodTable<NamedZodSchema<S, Name>, ["*"], RowFromSchema<S>, R>;
+  table<const Name extends string, S extends ZodObject<ZodRawShape>>(
+    tableName: Name,
     schema: S,
     options?: PgBuddyClientOptions
-  ): ZodTable<S>;
+  ): ZodTable<NamedZodSchema<S, Name>>;
   table<S, const AR extends AdapterRelations = Record<string, never>>(
     tableName: string,
     schema: S,

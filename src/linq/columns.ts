@@ -1,5 +1,7 @@
 import type { Row } from "postgres";
 import {
+  type AndPredicate,
+  type AnyPredicate,
   andPredicates,
   arrayContainedBy,
   arrayContains,
@@ -13,8 +15,10 @@ import {
   icontains,
   ilike,
   inArray,
+  isFalse,
   isNotNull,
   isNull,
+  isTrue,
   jsonContains,
   jsonHasAllKeys,
   jsonHasAnyKey,
@@ -27,23 +31,65 @@ import {
   notBetween,
   notInArray,
   notPredicates,
+  type OrPredicate,
   orPredicates,
   type Predicate,
   startsWith,
 } from "../predicates";
 import { markTrackedConsumed, registerTracked } from "./predicate-scope";
-import { COLUMN } from "./symbols";
+import { COLUMN, SORT } from "./symbols";
+
+export type SortDirection = "ASC" | "DESC";
+export type SortNulls = "first" | "last";
+
+export type RuntimeSortTerm = {
+  readonly [SORT]: true;
+  readonly field: string;
+  readonly direction?: SortDirection;
+  readonly nulls?: SortNulls;
+  asc(): RuntimeSortTerm;
+  desc(): RuntimeSortTerm;
+  nullsFirst(): RuntimeSortTerm;
+  nullsLast(): RuntimeSortTerm;
+};
+
+export function isSortTerm(value: unknown): value is RuntimeSortTerm {
+  return (
+    typeof value === "object" && value !== null && (value as { [SORT]?: unknown })[SORT] === true
+  );
+}
+
+const makeSort = (
+  field: string,
+  direction?: SortDirection,
+  nulls?: SortNulls
+): RuntimeSortTerm => ({
+  [SORT]: true as const,
+  field,
+  direction,
+  nulls,
+  asc: () => makeSort(field, "ASC", nulls),
+  desc: () => makeSort(field, "DESC", nulls),
+  nullsFirst: () => makeSort(field, direction, "first"),
+  nullsLast: () => makeSort(field, direction, "last"),
+});
 
 export type ColumnHandle<T extends Row> = {
   readonly [COLUMN]: true;
   readonly field: string;
   toPredicate(): Predicate<T>;
+  asc(): RuntimeSortTerm;
+  desc(): RuntimeSortTerm;
+  nullsFirst(): RuntimeSortTerm;
+  nullsLast(): RuntimeSortTerm;
   eq(value: unknown): Predicate<T>;
   ne(value: unknown): Predicate<T>;
   in(values: readonly unknown[]): Predicate<T>;
   notIn(values: readonly unknown[]): Predicate<T>;
   isNull(): Predicate<T>;
   isNotNull(): Predicate<T>;
+  isTrue(): Predicate<T>;
+  isFalse(): Predicate<T>;
   gt(value: unknown): Predicate<T>;
   gte(value: unknown): Predicate<T>;
   lt(value: unknown): Predicate<T>;
@@ -63,8 +109,8 @@ export type ColumnHandle<T extends Row> = {
   jsonHasKey(key: string): Predicate<T>;
   jsonHasAnyKey(keys: readonly string[]): Predicate<T>;
   jsonHasAllKeys(keys: readonly string[]): Predicate<T>;
-  and(other: Predicate<T>): Predicate<T>;
-  or(other: Predicate<T>): Predicate<T>;
+  and(other: AnyPredicate<T>): AndPredicate<T>;
+  or(other: AnyPredicate<T>): OrPredicate<T>;
   not(): Predicate<T>;
 };
 
@@ -135,6 +181,32 @@ class ColumnHandleImpl<T extends Row> implements ColumnHandle<T> {
   isNotNull(): Predicate<T> {
     this.consume();
     return this.trusted(isNotNull(this.key));
+  }
+
+  isTrue(): Predicate<T> {
+    this.consume();
+    return this.trusted(isTrue(this.key));
+  }
+
+  isFalse(): Predicate<T> {
+    this.consume();
+    return this.trusted(isFalse(this.key));
+  }
+
+  asc(): RuntimeSortTerm {
+    return makeSort(this.field, "ASC");
+  }
+
+  desc(): RuntimeSortTerm {
+    return makeSort(this.field, "DESC");
+  }
+
+  nullsFirst(): RuntimeSortTerm {
+    return makeSort(this.field, undefined, "first");
+  }
+
+  nullsLast(): RuntimeSortTerm {
+    return makeSort(this.field, undefined, "last");
   }
 
   gt(input: unknown): Predicate<T> {
@@ -232,12 +304,12 @@ class ColumnHandleImpl<T extends Row> implements ColumnHandle<T> {
     return this.trusted(jsonHasAllKeys(this.key, keys));
   }
 
-  and(other: Predicate<T>): Predicate<T> {
+  and(other: AnyPredicate<T>): AndPredicate<T> {
     this.consume();
     return andPredicates(this as unknown as Predicate<T>, other);
   }
 
-  or(other: Predicate<T>): Predicate<T> {
+  or(other: AnyPredicate<T>): OrPredicate<T> {
     this.consume();
     return orPredicates(this as unknown as Predicate<T>, other);
   }

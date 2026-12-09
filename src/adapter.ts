@@ -2,13 +2,9 @@ import type { Row } from "postgres";
 import { type ZodObject, type ZodRawShape, z } from "zod";
 import type { DeferredQuery } from "./deferred";
 import { Errors, QueryError } from "./errors";
-import {
-  evaluateColumnSelector,
-  evaluateProjectionSelector,
-  evaluateWhere,
-} from "./linq/row-proxy";
-import type { ColumnValue, RowColumn, RowProxy } from "./linq/types";
-import type { Predicate, WhereInput } from "./predicates";
+import { evaluateOrderSelector, evaluateProjectionSelector, evaluateWhere } from "./linq/row-proxy";
+import type { ColumnValue, RowColumn, RowProxy, SortColumn } from "./linq/types";
+import type { AnyPredicate, WhereInput } from "./predicates";
 import type {
   GroupedExprQuery,
   GroupedQuery,
@@ -421,10 +417,12 @@ export class ValidatedTable<
     return this.adapterFields;
   }
 
-  where(predicate: (row: RowProxy<T>) => Predicate<T>): ValidatedTable<T, K, I, R>;
+  where(predicate: (row: RowProxy<T>) => AnyPredicate<T>): ValidatedTable<T, K, I, R>;
   /** @deprecated Use where((row) => row.status.eq("active")). */
   where(conditions: WhereInput<T>): ValidatedTable<T, K, I, R>;
-  where(input: WhereInput<T> | ((row: RowProxy<T>) => Predicate<T>)): ValidatedTable<T, K, I, R> {
+  where(
+    input: WhereInput<T> | ((row: RowProxy<T>) => AnyPredicate<T>)
+  ): ValidatedTable<T, K, I, R> {
     if (typeof input === "function") {
       return this.wrap(this.table.where(evaluateWhere(input, this.fields())));
     }
@@ -432,11 +430,19 @@ export class ValidatedTable<
     return this.wrap(this.table.where(input));
   }
 
-  async any(predicate?: (row: RowProxy<T>) => Predicate<T>): Promise<boolean> {
+  whereIf<V>(
+    value: V | undefined,
+    predicate: (row: RowProxy<T>, value: V) => AnyPredicate<T>
+  ): ValidatedTable<T, K, I, R> {
+    if (value === undefined) return this;
+    return this.where((row) => predicate(row, value));
+  }
+
+  async any(predicate?: (row: RowProxy<T>) => AnyPredicate<T>): Promise<boolean> {
     return predicate ? this.where(predicate).exists() : this.exists();
   }
 
-  async all(predicate: (row: RowProxy<T>) => Predicate<T>): Promise<boolean> {
+  async all(predicate: (row: RowProxy<T>) => AnyPredicate<T>): Promise<boolean> {
     const evaluated = evaluateWhere(predicate, this.fields());
     return this.table.allWhere(evaluated);
   }
@@ -460,30 +466,51 @@ export class ValidatedTable<
     return this.wrap(this.table.whereUnique(where));
   }
 
-  orderBy(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R>;
-  /** @deprecated Use orderBy((row) => row.column). */
+  orderBy(
+    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
+  ): ValidatedTable<T, K, I, R>;
+  /** @deprecated Use orderBy((row) => [row.status, row.created_at.desc()]). */
   orderBy(spec: SortSpec<T>[]): ValidatedTable<T, K, I, R>;
-  orderBy(input: SortSpec<T>[] | ((row: RowProxy<T>) => RowColumn<T>)): ValidatedTable<T, K, I, R> {
+  orderBy(
+    input:
+      | SortSpec<T>[]
+      | ((row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[])
+  ): ValidatedTable<T, K, I, R> {
     if (typeof input === "function") {
-      const column = evaluateColumnSelector(input, this.fields());
-      return this.wrap(this.table.orderBy([{ column, direction: "ASC" }]));
+      return this.wrap(this.table.orderBy(evaluateOrderSelector(input, this.fields())));
     }
     return this.wrap(this.table.orderBy(input));
   }
 
-  orderByDescending(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R> {
-    const column = evaluateColumnSelector(selector, this.fields());
-    return this.wrap(this.table.orderBy([{ column, direction: "DESC" }]));
+  orderByDescending(
+    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
+  ): ValidatedTable<T, K, I, R> {
+    const specs = evaluateOrderSelector(selector, this.fields()).map((spec) => ({
+      ...spec,
+      direction: "DESC" as const,
+    }));
+    return this.wrap(this.table.orderBy(specs));
   }
 
-  thenBy(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R> {
-    const column = evaluateColumnSelector(selector, this.fields());
-    return this.wrap(this.table.appendOrderBy({ column, direction: "ASC" }));
+  thenBy(
+    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
+  ): ValidatedTable<T, K, I, R> {
+    const specs = evaluateOrderSelector(selector, this.fields());
+    let query = this as ValidatedTable<T, K, I, R>;
+    for (const spec of specs) query = query.wrap(query.table.appendOrderBy(spec));
+    return query;
   }
 
-  thenByDescending(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R> {
-    const column = evaluateColumnSelector(selector, this.fields());
-    return this.wrap(this.table.appendOrderBy({ column, direction: "DESC" }));
+  thenByDescending(
+    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
+  ): ValidatedTable<T, K, I, R> {
+    const specs = evaluateOrderSelector(selector, this.fields()).map((spec) => ({
+      ...spec,
+      direction: "DESC" as const,
+    }));
+    let query = this as ValidatedTable<T, K, I, R>;
+    for (const spec of specs) query = query.wrap(query.table.appendOrderBy(spec));
+    return query;
   }
 
   orderByRaw(fragment: SqlFragment): ValidatedTable<T, K, I, R> {

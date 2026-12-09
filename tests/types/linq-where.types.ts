@@ -57,6 +57,12 @@ users.where((u) => u.email);
 
 const ordered = users.orderBy((u) => u.age).thenByDescending((u) => u.id);
 const _ordered = ordered;
+const orderedTerms = users.orderBy((u) => [
+  u.status,
+  u.created_at.desc(),
+  u.last_login.nullsLast(),
+]);
+const _orderedTerms = orderedTerms;
 
 const selected = users
   .select((u) => ({ id: u.id, signedUp: u.created_at, isActive: u.active }))
@@ -89,54 +95,44 @@ const usersWithPosts = db.table("users", UserSchema, {
   },
 });
 
-usersWithPosts.where((u) => u.posts.some((p) => p.published.eq(true)));
+usersWithPosts.where((u) => u.posts.any((p) => p.published.isTrue()));
 usersWithPosts.where((u) => u.posts.none());
-usersWithPosts.where((u) => u.posts.every((p) => p.published.eq(true)));
+usersWithPosts.where((u) => u.posts.all((p) => p.published.isTrue()));
 
 // @ts-expect-error - comments is not a declared relation
-usersWithPosts.where((u) => u.comments.some());
+usersWithPosts.where((u) => u.comments.any());
 // @ts-expect-error - relation predicate must match the related row
-usersWithPosts.where((u) => u.posts.some((p) => p.email.eq("x")));
+usersWithPosts.where((u) => u.posts.any((p) => p.email.eq("x")));
 
 const posts = db.table("posts", PostSchema);
 
-usersWithPosts.innerJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id));
-usersWithPosts.innerJoin(
-  posts.as("posts"),
-  (u) => u.id,
-  (p) => p.user_id
+usersWithPosts.innerJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id));
+usersWithPosts.innerJoin(posts.as("posts"), ({ users, posts }) =>
+  users.active.isTrue().and(posts.published.isFalse())
 );
-const joined = usersWithPosts.leftJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id)).findMany();
+const joined = usersWithPosts
+  .leftJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id))
+  .findMany();
 const _joined: Promise<Array<User & { posts: z.output<typeof PostSchema> | null }>> = joined;
 
-// @ts-expect-error - key selectors must have comparable types
-usersWithPosts.innerJoin(
-  posts.as("posts"),
-  (u) => u.email,
-  (p) => p.user_id
-);
-usersWithPosts.innerJoin(
-  posts.as("posts"),
-  // @ts-expect-error - unknown source column
-  (u) => u.missing,
-  (p) => p.user_id
-);
+// @ts-expect-error - unknown source column
+usersWithPosts.innerJoin(posts.as("posts"), ({ users }) => users.missing.eq(1));
 
 const selectedJoin = usersWithPosts
-  .innerJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id))
-  .select((u, p) => ({ id: u.id, published: p.published }))
+  .innerJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id))
+  .select(({ users, posts }) => ({ id: users.id, published: posts.published }))
   .findMany();
 const _selectedJoin: Promise<Array<{ id: number; published: boolean }>> = selectedJoin;
 
 const rightJoined = usersWithPosts
-  .rightJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id))
+  .rightJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id))
   .findMany();
 declare const rightRow: Awaited<typeof rightJoined>[number];
 const _rightEmail: string | null = rightRow.email;
 const _rightPost: z.output<typeof PostSchema> = rightRow.posts;
 
 const fullJoined = usersWithPosts
-  .fullJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id))
+  .fullJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id))
   .findMany();
 declare const fullRow: Awaited<typeof fullJoined>[number];
 const _fullEmail: string | null = fullRow.email;
@@ -147,7 +143,7 @@ const groupedStatus = users
   .having((g) => g.count().gt(1))
   .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
   .findMany();
-const _groupedStatus: Promise<Array<{ status: string; count: number; totalAge: string }>> =
+const _groupedStatus: Promise<Array<{ status: string; count: number; totalAge: string | bigint }>> =
   groupedStatus;
 
 const groupedComposite = users
@@ -159,3 +155,54 @@ const _groupedComposite: Promise<Array<{ status: string; active: boolean; count:
 
 // @ts-expect-error - unknown aggregate alias in HAVING
 users.groupBy((u) => u.status).having((g) => g.missing().gt(1));
+
+// Optional filters narrow their value only when they apply.
+declare const search: string | undefined;
+users.whereIf(search, (u, value) => u.email.icontains(value));
+users.whereIf(18, (u, value) => u.age.gte(value));
+users.whereIf("", (u, value) => u.email.contains(value));
+
+// @ts-expect-error - self-joins need .as() so both sides have distinct names
+users.innerJoin(users, ({ users: left, posts }) => left.id.eq(posts.id));
+
+const CommentSchema = z.object({
+  id: z.number().int(),
+  post_id: z.number().int(),
+  body: z.string(),
+});
+const comments = db.table("comments", CommentSchema);
+
+const chained = usersWithPosts
+  .innerJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id))
+  .innerJoin(comments.as("comments"), ({ posts, comments }) => posts.id.eq(comments.post_id))
+  .findMany();
+declare const chainedRow: Awaited<typeof chained>[number];
+const _chainedPost: z.output<typeof PostSchema> = chainedRow.posts;
+const _chainedComment: z.output<typeof CommentSchema> = chainedRow.comments;
+
+const groupedProjected = users
+  .groupBy((u) => u.status)
+  .select((g) => ({
+    status: g.key,
+    count: g.count(),
+    totalAge: g.sum((u) => u.age),
+  }))
+  .having((r) => r.count.gt(1))
+  .orderBy((r) => [r.totalAge.desc(), r.status.asc()])
+  .findMany();
+const _groupedProjected: Promise<
+  Array<{ status: string; count: number; totalAge: string | bigint }>
+> = groupedProjected;
+
+const groupedForHaving = users
+  .groupBy((u) => u.status)
+  .select((g) => ({ status: g.key, count: g.count() }));
+// @ts-expect-error - HAVING needs an aggregate or selected key
+groupedForHaving.having((r) => r.missing.gt(1));
+
+const bareJoin = users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
+const _bareJoin = bareJoin;
+
+import type { TableNameOf } from "../../src/zod-table";
+
+const _usersName: TableNameOf<ReturnType<typeof users.getSchema>> = "users";

@@ -1,12 +1,20 @@
 import type { Row } from "postgres";
-import type { Predicate } from "../predicates";
+import type { AndPredicate, AnyPredicate, OrPredicate, Predicate } from "../predicates";
 
 export interface NullableColumn<T extends Row> {
   isNull(): Predicate<T>;
   isNotNull(): Predicate<T>;
 }
 
-export interface Column<V, T extends Row, N extends boolean = false> {
+/** A sort term produced by `.asc()`, `.desc()`, `.nullsFirst()`, or `.nullsLast()`. */
+export interface SortColumn<T extends Row> {
+  asc(): SortColumn<T>;
+  desc(): SortColumn<T>;
+  nullsFirst(): SortColumn<T>;
+  nullsLast(): SortColumn<T>;
+}
+
+export interface Column<V, T extends Row, N extends boolean = false> extends SortColumn<T> {
   eq(value: N extends true ? V | null : V): Predicate<T>;
   ne(value: N extends true ? V | null : V): Predicate<T>;
   in(values: readonly V[]): Predicate<T>;
@@ -47,8 +55,10 @@ export interface JsonColumn<T extends Row> {
 }
 
 export type BoolColumn<T extends Row> = Column<boolean, T> & {
-  and(other: Predicate<T>): Predicate<T>;
-  or(other: Predicate<T>): Predicate<T>;
+  isTrue(): Predicate<T>;
+  isFalse(): Predicate<T>;
+  and(other: AnyPredicate<T>): AndPredicate<T>;
+  or(other: AnyPredicate<T>): OrPredicate<T>;
   not(): Predicate<T>;
 };
 
@@ -62,9 +72,7 @@ export type ColumnFor<V, N extends boolean, T extends Row> = WithNullable<
       : V extends number | bigint
         ? OrderedColumn<V, T, N>
         : [V] extends [boolean]
-          ? N extends true
-            ? Column<boolean, T, true>
-            : BoolColumn<T>
+          ? BoolColumn<T>
           : V extends readonly (infer E)[]
             ? Column<V, T, N> & ArrayColumn<E, T>
             : V extends Record<string, unknown>

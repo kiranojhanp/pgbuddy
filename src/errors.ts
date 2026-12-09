@@ -81,6 +81,8 @@ export const Errors = {
     ASYNC_CALLBACK: "where callback must be synchronous",
     UNUSED_PREDICATE:
       "A where condition was created but never used. Did you write && or || instead of .and() or .or()?",
+    MIXED_LOGIC:
+      "Mixed .and()/.or() chains are ambiguous. Group explicitly with and(...) or or(...).",
     SCOPE_MISMATCH: "Predicate belongs to a different where callback",
     INVALID_COMPARISON: (field: string, op: string) =>
       `Invalid value for ${safeName(op)}: ${safeName(field)}`,
