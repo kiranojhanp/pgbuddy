@@ -1,6 +1,6 @@
 # PgBuddy LINQ-Style API: Implementation Plan (Revised)
 
-Status: implemented through Phase 5 · 9 December 2026 · review feedback applied
+Status: implemented through Phase 5 · 9 December 2026 · second review applied
 
 ## Update for review — feedback applied
 
@@ -14,9 +14,20 @@ handoff summary; the canonical syntax below is what shipped.
 | 3 | `isTrue()` / `isFalse()` | Done | Added to typed columns and join columns. `.eq(true)` still works. |
 | 4 | One existence vocabulary | Done | Relations use `any` / `none` / `all`; `some` / `every` remain deprecated aliases. `all` uses `IS NOT TRUE`, so NULL fails. |
 | 5 | Direction on the column | Done | `.asc()`, `.desc()`, `.nullsFirst()`, `.nullsLast()`; `orderBy` accepts arrays. Old method names remain compatibility aliases. |
-| 6 | Define aggregates once | Done | `select(...).having(...).orderBy(...)` works on the projected result. The builder inlines aggregate expressions into `HAVING`. `g.key` was kept. |
+| 6 | Define aggregates once | Done | `select(...).having(...).orderBy(...)` is the canonical form. The pre-select form is deprecated. The builder inlines aggregate expressions into `HAVING`, and `g.key` was kept. |
 | 7 | Optional filter helper | Done | `whereIf(value, (row, v) => predicate)` skips only `undefined`; `0` and `""` apply. |
-| 8 | One canonical form | Partial | Clause order is documented as `join → where → groupBy → having → orderBy → select → terminal`. ESLint preset and codemod are not shipped yet. |
+| 8 | One canonical form | Partial | Clause order is documented separately for grouped and ungrouped queries below. ESLint preset and codemod are not shipped yet. |
+
+### Follow-up fixes in this pass
+
+| Item | Change |
+| --- | --- |
+| Clause order | The canonical order is now stated separately: ungrouped `join → where → orderBy → select → terminal`; grouped `join → where → groupBy → select → having → orderBy → terminal`. |
+| Pre-select grouping | `groupBy(...).having(...)` and `groupBy(...).orderBy(...)` still run but are marked deprecated. The canonical form selects first, then filters and orders projected names. |
+| `andJoin` | `and()` / `or()` now have join-expression overloads, so joins use the same vocabulary as predicates. `andJoin` / `orJoin` remain as deprecated aliases. |
+| Stale design text | Locked semantics, Phase 1, the test matrix, Phase 4, and Phase 5 were updated to the shipped syntax. |
+| `sum` result type | The `string \| bigint` union was removed. `sum()` returns `string`; `sumInt()` returns `bigint` and is runtime-validated against an integer schema. |
+| Brand tests | Added coverage for one schema on two table names, type-only branding, and the missing-`.as()` diagnostic. |
 
 ### Answers to the remaining review questions
 
@@ -25,21 +36,25 @@ handoff summary; the canonical syntax below is what shipped.
 - **Q5, `count()`:** returns `number`, but the SQL now casts to `int8` and the
   decoder throws above `Number.MAX_SAFE_INTEGER`. `countBig()` is the opt-in.
   `countDistinct()` uses the same guard.
-- **Q6, `sum(int)`:** returns `bigint`. `sum(numeric)` and `avg` stay `string`.
-  `min` / `max` keep the selected column type.
+- **Q6, `sum`:** `sum()` returns `string` for every number column. `sumInt()`
+  returns `bigint` and is only valid for integer or bigint schemas; it validates
+  the schema at runtime. `sum(numeric)` and `avg` stay `string`; `min` / `max`
+  keep the selected column type.
 
 ### Caveats to re-review
 
-- `sum(z.number())` is typed `string | bigint`. Zod’s output type does not
-  distinguish `z.number().int()` from a float, so the runtime resolves the actual
-  schema and returns `bigint` for integer columns. Is the union acceptable, or
-  should integer columns be branded at the schema layer?
+- `sumInt()` is type-available on every numeric column and rejects non-integer
+  schemas at runtime. Making it type-unavailable on floats would require
+  integer metadata that Zod’s output type does not expose.
 - The type-level self-join guard covers the first join. Chained self-joins are
-  guarded at runtime only.
-- Join alias inference uses a table-name brand on the schema
-  (`NamedZodSchema` / `TableNameOf`) so existing `ZodTable<S, ...>` chains keep
-  their names without an extra generic. Is that acceptable, or is a threaded
-  name generic preferred?
+  guarded at runtime only, which is acceptable because the error fires on the
+  offending builder line.
+- Join alias inference uses a type-only table-name brand on the schema
+  (`NamedZodSchema` / `TableNameOf`). Tests cover two table names with one
+  schema and confirm no symbol keys leak into row types. The missing-`.as()`
+  diagnostic is `Property 'users' does not exist on type
+  'JoinAliasError<"Join alias collides with the base table name; call .as()
+  for self-joins">'.
 - Adapter-table grouping is still missing.
 - The ESLint preset and codemod for deprecated forms are still missing.
 - `bigint` does not survive `JSON.stringify`; this is documented.
@@ -58,7 +73,7 @@ handoff summary; the canonical syntax below is what shipped.
 - `src/linq/join.ts`, `src/zod-table.ts`, `src/client.ts` — join scopes,
   table-name branding, joined operations
 - `src/linq/group.ts`, `src/zod-table.ts` — select-first grouping, counts,
-  `sum(int)`
+  `sum()` / `sumInt()`
 - `src/adapter.ts` — `whereIf` and sort-term parity
 - `tests/integration/linq-where.test.ts`, `tests/types/linq-where.types.ts` —
   runtime and type coverage
@@ -152,11 +167,11 @@ users.leftJoin(users.as("manager"), ({ users, manager }) =>
 );
 ```
 
-Omitting `.as()` for a self-join is a type error and a runtime error. Compound conditions use the same `and` / `or` vocabulary:
+Omitting `.as()` for a self-join is a type error and a runtime error. Compound conditions use the same variadic `and` / `or` vocabulary as predicates (`andJoin` / `orJoin` remain as deprecated aliases):
 
 ```ts
 users.innerJoin(posts, ({ users, posts }) =>
-  andJoin(users.id.eq(posts.user_id), posts.published.isTrue()),
+  and(users.id.eq(posts.user_id), posts.published.isTrue()),
 );
 ```
 
@@ -212,18 +227,17 @@ orders
   }));
 ```
 
-`having()` and `orderBy()` also work before `select()` with the `g` proxy. `g.key` remains the group-key marker.
+The pre-select form (`groupBy(...).having(...)` or `.orderBy(...)` with the `g` proxy) still runs but is deprecated. `g.key` remains the group-key marker.
 
-Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `avg`, `min`, `max`.
+Aggregates: `count`, `countBig`, `countDistinct`, `sum`, `sumInt`, `avg`, `min`, `max`.
 
 | Aggregate | Result type |
 | --- | --- |
 | `count()` | `number`, cast to `int8` and rejected above `Number.MAX_SAFE_INTEGER` |
 | `countBig()` | `bigint` |
 | `countDistinct()` | `number`, same safe-integer check |
-| `sum(bigint column)` | `bigint` |
-| `sum(integer column)` | `string \| bigint`; runtime returns `bigint` for integer schemas |
-| `sum(numeric column)` | `string` |
+| `sum()` | `string` for every number column |
+| `sumInt()` | `bigint`; integer / bigint schemas only, validated at runtime |
 | `avg()` | `string` |
 | `min()` / `max()` | selected column type |
 
@@ -240,12 +254,31 @@ These still work but are marked deprecated:
 - `whereRelated` / `whereMissing` / `whereEvery`
 - string/schema join overloads
 - relation `some` / `every`
+- pre-select grouped `having()` / `orderBy()`
+- `andJoin` / `orJoin`
 
 ### Canonical clause order
 
-`join → where → groupBy → having → orderBy → select → terminal`
+Ungrouped queries sort by source columns before projecting:
+
+`join → where → orderBy → select → terminal`
+
+Grouped queries select first, then filter and order projected names:
+
+`join → where → groupBy → select → having → orderBy → terminal`
 
 Object equality stays only for pure-equality `AND` filters, where it is the shortest form.
+
+### Server-table extension impact
+
+The extension plan does not change, but two implementation details do:
+
+- The operator matrix must include arity. `isNull`, `isTrue`, and `isFalse` take no value; the rest take one or two.
+- The compile function must use the variadic `and()` / `or()` helpers, not `.and()` chains, because the chains are now direction-locked.
+
+The core addition remains the column metadata export. That metadata must report
+integer vs numeric vs bigint so generated `sumInt()` support matches the runtime
+schema check.
 
 ### Known gaps
 
@@ -259,9 +292,9 @@ Object equality stays only for pure-equality `AND` filters, where it is the shor
 1. Join callbacks use one destructured scope object; positional arguments and the third `sql` callback argument are gone.
 2. Joined `select` returns a flat projection; nesting is only the default `findMany()` shape.
 3. `g.key` is the group key marker.
-4. `having()` and `orderBy()` accept the projected result after `select()`, while still working before it with the `g` proxy.
+4. `having()` and `orderBy()` accept the projected result after `select()`; the pre-select form is deprecated.
 5. `count()` returns `number` with an `int8` safe-integer guard; `countBig()` is the opt-in.
-6. `sum(int)` returns `bigint`; `sum(numeric)` and `avg` stay `string`.
+6. `sum()` returns `string`; `sumInt()` returns `bigint` for integer schemas. `avg` stays `string`.
 7. `joinSql` is a standalone tag, not a callback argument.
 
 ## Changes from the previous draft
@@ -303,10 +336,10 @@ The existing predicate helpers (`eq`, `or`, `ilike`, and so on) remain as an esc
 - `contains`, `startsWith` and `endsWith` escape `%`, `_` and the backslash itself, and the generated SQL carries an explicit `ESCAPE` clause so it does not depend on server defaults. `like` and `ilike` take the pattern as written.
 - `icontains` is added for case-insensitive substring search, with the same escaping.
 - `every` / `all` means "no row where the predicate is not true" and compiles with `IS NOT TRUE`, so `NULL` fails.
-- `.and()` / `.or()` evaluate left to right. Mixed logic should be explicit: `a.and(b.or(c))`.
+- `.and()` chains only AND, and `.or()` chains only OR. Mixed chains are rejected at the type level and throw at runtime; group explicitly with `or(a.and(b), c)`.
 - The exported `and(...)` and `or(...)` helpers are variadic. `and()` with no operands is the constant true and `or()` with no operands is the constant false, using the same constant node as empty `in` / `notIn`.
 - `columnMap` applies automatically because predicates ultimately use the existing field-name lowering path.
-- Boolean columns are not bare predicates. Use `.eq(true)`, `.eq(false)`, `.not()`, or compose them with `.and()` / `.or()`. A bare column returned from a lambda throws, which also closes the `u.active || ...` hole.
+- Boolean columns are not bare predicates. Use `.isTrue()` / `.isFalse()` as the documented spelling; `.eq(true)` / `.eq(false)` and `.not()` remain available. A bare column returned from a lambda throws, which also closes the `u.active || ...` hole.
 - Zod tables and adapter tables share the same predicate surface. Adapter tables cannot infer boolean or nullable metadata at runtime, so they always use the explicit boolean methods.
 - No source parsing. No `Function.prototype.toString()` tricks. No build step.
 
@@ -323,10 +356,9 @@ const rows = await users
 ```
 
 ```ts
-users.where((u) => u.active.eq(true));
-users.where((u) => u.active.eq(false));
-users.where((u) => u.active.not());
-users.where((u) => u.active.and(u.age.gte(18)));
+users.where((u) => u.active.isTrue());
+users.where((u) => u.active.isFalse());
+users.where((u) => u.active.isTrue().and(u.age.gte(18)));
 users.where((u) => u.deleted_at.isNull());
 users.where((u) => u.name.contains("ada").or(u.email.startsWith("ada@")));
 users.where((u) => u.name.icontains("ADA"));
@@ -408,15 +440,24 @@ interface Column<V, N extends boolean = false> {
 }
 ```
 
-`BoolColumn` is a `Column<boolean>` with `and`, `or`, and `not` methods. It is deliberately not a `Predicate`, so returning a bare boolean column is a type error.
+`BoolColumn` is a `Column<boolean>` with `isTrue`, `isFalse`, `and`, `or`, and `not` methods. It is deliberately not a `Predicate`, so returning a bare boolean column is a type error.
 
-`Predicate<T>` gains:
+Predicates gain direction-locked chains:
 
 ```ts
 interface Predicate<T extends Row> {
-  readonly [PREDICATE]: PredicateNode<T>;
-  and(other: Predicate<T>): Predicate<T>;
-  or(other: Predicate<T>): Predicate<T>;
+  and(other: AnyPredicate<T>): AndPredicate<T>;
+  or(other: AnyPredicate<T>): OrPredicate<T>;
+  not(): Predicate<T>;
+}
+
+interface AndPredicate<T extends Row> {
+  and(other: AnyPredicate<T>): AndPredicate<T>;
+  not(): Predicate<T>;
+}
+
+interface OrPredicate<T extends Row> {
+  or(other: AnyPredicate<T>): OrPredicate<T>;
   not(): Predicate<T>;
 }
 ```
@@ -426,7 +467,7 @@ interface Predicate<T extends Row> {
 - `src/linq/columns.ts` creates a fresh lightweight column handle for each property access, using cached schema field metadata.
 - `src/linq/row-proxy.ts` returns a Proxy with string keys validated against the schema shape. Symbol keys, `then` and `toJSON` return `undefined`. Unknown string keys throw. Every string-key access creates a handle and registers it as a pending reference in the active scope.
 - `src/linq/predicate-scope.ts` owns a `WeakMap` over both predicates and column handles, holding `{ scope, consumed }` for each. The exact rules are in the next section.
-- Boolean columns do not register an automatic `= true` predicate on access. They are columns, not predicates. `.eq(true)`, `.eq(false)`, `.not()`, `.and()` and `.or()` turn them into predicates. A bare column returned from the lambda is rejected.
+- Boolean columns do not register an automatic `= true` predicate on access. They are columns, not predicates. `.isTrue()`, `.isFalse()`, `.eq(true)`, `.eq(false)`, `.not()`, `.and()` and `.or()` turn them into predicates. A bare column returned from the lambda is rejected.
 - `where` accepts a function or the existing `WhereInput`. A function branch evaluates the lambda inside a scope and passes the resulting predicate to `Table.where`.
 - `src/predicates.ts` adds a constant node for empty `in` / `notIn` and empty `and()` / `or()`, allows null for `eq` / `ne`, rejects null list elements, makes `and` / `or` variadic, adds `LIKE` escaping (backslash, `%`, `_`) with an explicit `ESCAPE` clause, and attaches the fluent methods to every predicate.
 - Predicates created through typed column handles are marked trusted. Validation still walks the final tree, but trusted column predicates skip redundant Zod value parsing; free predicate helpers created inside the same lambda remain fully validated.
@@ -440,7 +481,7 @@ JavaScript will accept `&&`, `||` and `!` on objects without complaint, and `u.a
 
 1. A lambda opens a scope. Each property access on the row proxy registers a pending reference. Each predicate created while the scope is active, whether by a column method or by a free helper such as `eq(...)`, registers as unconsumed.
 2. Calling any method on a handle consumes it. Passing a handle as an argument to a column method (column-to-column comparison in Phase 4) also consumes it. `.and`, `.or`, `.not` and the `and` / `or` / `not` helpers consume their operands.
-3. A bare column returned from the lambda throws with a message pointing to `.eq(true)`. Boolean handles are converted to predicates only through `.eq(true)`, `.eq(false)`, `.not()`, `.and()`, `.or()`, or a free helper.
+3. A bare column returned from the lambda throws with a message pointing to `.isTrue()` / `.eq(true)`. Boolean handles are converted to predicates only through `.isTrue()`, `.isFalse()`, `.eq(...)`, `.not()`, `.and()`, `.or()`, or a free helper.
 4. When the lambda returns, exactly one unconsumed item may remain, and it must be the returned predicate. A bare column is never a valid return value.
 5. These all throw immediately: a non-predicate return, an async or Promise return, an orphaned predicate, an orphaned column reference (including a stray `u.age;`), and an operand from another finished lambda scope.
 6. Predicates created outside any lambda, such as a module-level `const adult = gte("age", 18)`, are external. They are legal operands and are never reported as orphans.
@@ -491,14 +532,14 @@ Tests:
 - `eq(null)`, `ne(null)`, `in([])`, `notIn([])`.
 - `in` and `notIn` with a null element throw a `QueryError`.
 - `contains`, `startsWith` and `endsWith` escape `%`, `_` and the backslash. Test inputs `50%`, `a_b` and a string containing a literal backslash, and assert the explicit `ESCAPE` clause. `icontains` uses `ILIKE`.
-- `.and`, `.or`, `.not`, nested composition, and left-to-right precedence.
+- `.and`, `.or`, `.not`, nested composition, and explicit grouping via variadic `or(a.and(b), c)`.
 - Variadic `and(...)` and `or(...)`, including the zero-operand cases.
 - `columnMap` is applied for every method.
 
 #### Integration with PGlite
 
 - Equality, comparison, dates, text, nulls, sets, arrays and JSONB.
-- Boolean column with `.eq(true)`, `.eq(false)`, `.ne(true)`, `.not()` and `.and(...)`.
+- Boolean column with `.isTrue()`, `.isFalse()`, `.eq(true)`, `.ne(true)`, `.not()` and `.and(...)`.
 - Repeated `where()` calls still AND.
 - A dynamic `or(...terms.map(...))` list, including the empty list.
 - Reusable filter function `(u: RowProxy<User>) => ...` used both as `where(isAdult)` and inside a larger lambda.
@@ -528,7 +569,7 @@ Tests:
 - Unknown column rejects.
 - `eq(null)` only on nullable columns.
 - `in(["a", null])` rejects.
-- Bare boolean columns are not assignable to `Predicate`; `.eq(true)` is required.
+- Bare boolean columns are not assignable to `Predicate`; `.isTrue()` or `.eq(true)` is required.
 - Adapter-table booleans are not assignable to `Predicate`.
 - A function typed `(u: RowProxy<User>) => Predicate<User>` is accepted by `where`.
 - Object equality form still compiles.
@@ -601,23 +642,30 @@ other aliases or relation names.
 Use the same `and` / `or` vocabulary as `where`:
 
 ```ts
-users.innerJoin(posts, (u, p) => and(u.id.eq(p.userId), p.published.eq(true)));
-users.innerJoin(posts, (u, p) => u.id.eq(p.userId).and(p.published.eq(true)));
+users.innerJoin(posts, ({ users, posts }) =>
+  and(users.id.eq(posts.userId), posts.published.isTrue()),
+);
+users.innerJoin(posts, ({ users, posts }) =>
+  users.id.eq(posts.userId).and(posts.published.isTrue()),
+);
 ```
 
-Do not introduce a second boolean vocabulary for joins.
+`and()` / `or()` have join-expression overloads, so there is one boolean
+vocabulary. `andJoin` / `orJoin` remain deprecated aliases.
 
 ### Raw escape hatch
 
 The raw join escape hatch must be alias-aware and parameterized:
 
 ```ts
-users.innerJoin(posts, (u, p) => sql`${u.id} = ${p.userId} AND ${p.deletedAt} IS NULL`);
+users.innerJoin(posts, ({ users, posts }) =>
+  joinSql`${users.id} = ${posts.userId} AND ${posts.deletedAt} IS NULL`,
+);
 ```
 
 Column references interpolate as qualified identifiers; other values become
-bound parameters. This requires a join-aware `sql` tag or a join callback
-argument that exposes one.
+bound parameters. `joinSql` is a standalone exported tag; it is not a callback
+argument.
 
 ### Left joins
 
@@ -636,24 +684,24 @@ so consumers can project a fallback value.
 
 ### More than two tables
 
-Positional arguments become unreadable past two joins. Support a scope object
-that is also positionally spreadable:
+Positional arguments become unreadable past two joins. Every callback takes one
+destructured scope object:
 
 ```ts
 .where(({ users, posts, comments }) => ...)
 ```
 
-The object form is the recommended form for three or more tables.
+There is no positional callback form.
 
 ### Build order
 
 1. `ColumnRef` carrying `{ alias, column }`, with proxies created per alias.
 2. Column-to-column predicate nodes for `eq`, `ne`, `lt`, `gt`, and friends,
    accepting a literal or another `ColumnRef`.
-3. Scope type `Record<alias, Row>`, threaded through `where`, `select`, and
-   `orderBy`.
+3. Destructured scope object keyed by alias, threaded through join callbacks,
+   `where`, `select`, and `orderBy`.
 4. `leftJoin` / `rightJoin` / `fullJoin` nullability mapping.
-5. Alias-aware `sql` tagged-template interpolation.
+5. Alias-aware `joinSql` tagged-template interpolation.
 
 Keep the raw join-condition form as the escape hatch. A join alias must not
 collide with a declared relation name. Mark the old string/schema join overload
@@ -664,12 +712,12 @@ deprecated once the table-object form ships.
 ```ts
 orders
   .groupBy((o) => o.status)
-  .having((g) => g.sum((o) => o.total).gt(1000))
   .select((g) => ({
     status: g.key,
     orders: g.count(),
     revenue: g.sum((o) => o.total),
-  }));
+  }))
+  .having((r) => r.revenue.gt(1000));
 ```
 
 ### Aggregate surface
@@ -679,6 +727,7 @@ Keep the LINQ-friendly selector methods and add the missing ones:
 - `g.count()`
 - `g.countDistinct((o) => o.userId)`
 - `g.sum((o) => o.total)`
+- `g.sumInt((o) => o.count)` (integer columns only)
 - `g.avg((o) => o.total)`
 - `g.min((o) => o.created_at)`
 - `g.max((o) => o.created_at)`
@@ -701,21 +750,23 @@ orders.groupBy((o) => ({ status: o.status, region: o.region }));
 
 ### Aggregate result policy
 
-Lock this before implementation:
+Locked and implemented:
 
 | Aggregate | PostgreSQL | TypeScript | SQL/typing |
 | --- | --- | --- | --- |
-| `count()` | bigint string | `number` | cast `::int` |
+| `count()` | bigint string | `number` | cast `::int8`, reject above `MAX_SAFE_INTEGER` |
 | `countBig()` | bigint string | `bigint` | opt-in huge-table count |
-| `sum(int)` | bigint string | `bigint` | parse in the driver |
-| `sum(numeric)` | numeric string | `string` | never silently coerce |
+| `countDistinct()` | bigint string | `number` | cast `::int8`, same safe-integer check |
+| `sum()` | bigint / numeric / float | `string` | decoder stringifies every result |
+| `sumInt()` | bigint / numeric | `bigint` | integer / bigint schemas only; `BigInt()` without `::int8` |
 | `avg(...)` | numeric string | `string` | explicit `.toNumber()` opt-in |
 | `min` / `max` | same as column | column type | nullable only when the column is |
 
 Grouped aggregates are nullable only when the source column is nullable; groups
 are never empty. Whole-table aggregates without `groupBy` are always nullable.
 
-This phase is implemented. `sum(int)` returns `bigint`; `sum(numeric)` and `avg` stay `string`.
+This phase is implemented. `sum()` returns `string`; `sumInt()` returns `bigint`
+and rejects non-integer schemas at runtime. `avg` stays `string`.
 
 ## Phase 6: Docs and deprecations
 
@@ -723,7 +774,7 @@ This phase is implemented. `sum(int)` returns `bigint`; `sum(numeric)` and `avg`
 - Keep object equality as the simple serializable form.
 - Move `{ field, operator, value }` arrays and free predicate helpers to an "advanced" section, noting that variadic `and` / `or` are the way to build dynamic lists.
 - Document reusable filters with `RowProxy<T>`.
-- Document the guard, null and empty semantics, `LIKE` escaping, precedence, and `columnMap`.
+- Document the guard, null and empty semantics, `LIKE` escaping, same-direction chains, and `columnMap`.
 - Add a migration table from the 2.x forms.
 
 ## Risks
@@ -731,10 +782,10 @@ This phase is implemented. `sum(int)` returns `bigint`; `sum(numeric)` and `avg`
 - **Type-checking cost.** Measure `bun run test:types` on a wide schema before expanding the type model. The `IsNullable` parameter adds a conditional per column, so include it in the measurement.
 - **Proxy edge cases.** Handle symbols, `then`, `toJSON`, inspection hooks, inherited keys and descriptor caching explicitly. Allocating a handle per access is cheap, but benchmark it on a query with many columns.
 - **Guard false positives.** Reusing a predicate in two branches of one lambda, and using module-level external predicates, must stay legal. Only unconsumed items and other-scope operands should throw.
-- **Zod unwrapping.** Deciding whether a field is a non-nullable boolean at runtime must see through `.default()`, `.optional()`, `.nullable()`, `.pipe()`, effects and brands. When in doubt it must refuse the bare-boolean shortcut and point to `.eq(true)`, rather than guess.
-- **Adapter tables.** Adapters cannot reliably report boolean or nullable metadata. They get the full guard, but not the bare-boolean predicate. Document `.eq(true)` as their path.
+- **Zod unwrapping.** Deciding whether a field is a non-nullable boolean at runtime must see through `.default()`, `.optional()`, `.nullable()`, `.pipe()`, effects and brands. When in doubt it must refuse the bare-boolean shortcut and point to `.isTrue()` / `.eq(true)`, rather than guess.
+- **Adapter tables.** Adapters cannot reliably report boolean or nullable metadata. They get the full guard, but not the bare-boolean predicate. Document `.isTrue()` / `.eq(true)` as their path.
 - **Projection aliases.** `select` with renamed keys needs its own projection path. Do not force it through the current column-list `select`.
-- **Aggregate types.** Resolved: `sum(int)` returns `bigint`; `sum(numeric)` and `avg` stay `string`.
+- **Aggregate types.** Resolved: `sum()` returns `string`; `sumInt()` returns `bigint` for integer schemas; `avg` stays `string`.
 
 ## Implementation status
 
@@ -753,7 +804,8 @@ Done:
 - Joined-scope `where`, `orderBy`, `select`, and standalone `joinSql`
 - Right and full joins with nullability
 - LINQ grouping, composite keys, and select-then-HAVING/orderBy
-- Safe integer counts and `sum(int) -> bigint`
+- Safe integer counts, `sum() -> string`, and `sumInt() -> bigint`
+- Pre-select grouped `having()` / `orderBy()` marked deprecated
 - Adapter-table support for where, orderBy, select, any, and all
 - Builder-form deprecations for where, orderBy, select, and relation filters
 - Monomorphic runtime handles, cached proxies, trusted predicate validation
