@@ -50,10 +50,12 @@ const sql = postgres("postgres://username:password@localhost:5432/dbname");
 const db = new PgBuddyClient(sql);
 
 const UserSchema = z.object({
-  id: z.number().int(),
+  id: z.number().int().optional(),
   name: z.string(),
   email: z.string().email(),
-  created_at: z.date(),
+  status: z.enum(["active", "inactive"]),
+  age: z.number().int().optional(),
+  created_at: z.date().optional(),
 });
 
 const users = db.table("users", UserSchema);
@@ -74,8 +76,8 @@ intentionally not supported.
 
 ### Using the chainable API
 
-Callbacks use `u` for a source row, `g` for a group proxy, and `r` for a
-projected result.
+Callbacks use `u` for a source row, `g` for a group proxy, `r` for a
+projected result, and `a` for a whole-table aggregate proxy.
 
 ```typescript
 const activeUsers = await users

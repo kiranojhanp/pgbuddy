@@ -19,7 +19,7 @@ Callback names carry the row shape:
 Ungrouped queries sort source columns before projecting:
 
 ```text
-join -> where -> orderBy -> select -> terminal
+join -> where -> orderBy -> skip/take -> select -> terminal
 ```
 
 Grouped queries project first, then filter and order projected names:
@@ -49,6 +49,67 @@ type level and throw at runtime. Group mixed logic with `or(a.and(b), c)`.
 
 Repeated `where()` calls combine with `AND`. `whereIf(value, (u, v) => ...)`
 applies only when `value` is not `undefined`; `0` and `""` still apply.
+
+
+### Null and empty values
+
+- `eq(null)` compiles to `IS NULL`; `ne(null)` compiles to `IS NOT NULL`.
+  `isNull()` and `isNotNull()` are the preferred spellings.
+- `in([])` compiles to a false condition, and `notIn([])` compiles to a true
+  condition.
+- `in` / `notIn` reject `null` elements at runtime. Use
+  `or(u.x.in(values), u.x.isNull())` when null rows must match.
+- `and()` with no operands is the constant true. `or()` with no operands is the
+  constant false.
+
+### Reusable filters
+
+Predicates can be built outside the callback and reused:
+
+```ts
+import type { RowProxy } from "pgbuddy";
+
+const isAdult = (u: RowProxy<User>) => u.age.gte(18);
+
+users.where(isAdult);
+users.where((u) => isAdult(u).and(u.status.eq("active")));
+```
+
+Module-level filters are allowed. Predicates created inside one callback cannot
+be reused in another.
+
+### Misuse guard
+
+Predicates and column references created inside a callback must be consumed by
+the returned expression. These throw:
+
+```ts
+users.where((u) => u.active && u.age.gte(18)); // use .and(...)
+users.where((u) => u.active || u.age.gte(18)); // use .or(...)
+users.where((u) => !u.active);                 // use .not()
+users.where((u) => {
+  u.age;                // created but never used
+  return u.active.isTrue();
+});
+```
+
+Boolean columns are not bare predicates. Return `.isTrue()` / `.isFalse()` (or
+another predicate), not the column itself.
+
+### `whereIf` and writes
+
+`whereIf()` skips only `undefined`. A skipped clause contributes no filter, so
+`update()` and `delete()` reject the query when no other `where` is present:
+
+```ts
+await users.whereIf(undefined, (u, id) => u.id.eq(id)).delete();
+// QueryError: NO_CONDITIONS
+
+await users
+  .where((u) => u.status.eq("inactive"))
+  .whereIf(undefined, (u, id) => u.id.eq(id))
+  .delete(); // the first where is still required
+```
 
 ## Sorting and projection
 

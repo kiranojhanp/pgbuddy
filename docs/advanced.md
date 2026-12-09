@@ -159,6 +159,8 @@ const byDomain = await users
   .findMany();
 ```
 
+`having(sql...)` is the trusted-SQL path; `having((r) => ...)` is the typed path.
+
 Conditional aggregates:
 
 ```ts
@@ -221,7 +223,7 @@ await db.transaction(async (tx) => {
 - `db.batch`, `findManyAndCount`, and typed deferred queries reduce round trips.
 - `maxTake` caps page/stream sizes; `maxSkip` optionally caps offset pagination.
 - `findManyInfinite` uses keyset pagination; `findManyAndCount` returns totals.
-- Raw helpers (`whereRaw`, `orderByRaw`, join `on`, `insertFrom` SELECT,
+- Raw helpers (`whereRaw`, `orderByRaw`, `joinSql`, `insertFrom` SELECT,
   `updateFrom` FROM, `deleteUsing` USING, `prepare`, `batchSQL`) are trusted SQL.
 - Transaction modes and values are bound/escaped by postgres.js.
 - Zod `>=4.6.6` is the minimum supported version.

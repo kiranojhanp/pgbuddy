@@ -5,19 +5,20 @@ These examples assume `db` is a `PgBuddyClient` instance. See the [Introduction]
 ```typescript
 import postgres from 'postgres';
 import { z } from 'zod';
-import { eq, PgBuddyClient } from 'pgbuddy';
+import { PgBuddyClient } from 'pgbuddy';
 
 const sql = postgres(process.env.DATABASE_URL!);
 const db = new PgBuddyClient(sql);
 
 const UserSchema = z.object({
-  id: z.number().int(),
+  id: z.number().int().optional(),
   name: z.string(),
   email: z.string().email(),
   status: z.enum(['active', 'inactive']),
+  age: z.number().int().optional(),
   last_login: z.date().nullable(),
-  created_at: z.date(),
-  updated_at: z.date()
+  created_at: z.date().optional(),
+  updated_at: z.date().optional()
 });
 
 type User = z.infer<typeof UserSchema>;
@@ -348,8 +349,10 @@ const users = db.table('users', UserSchema, {
 
 // Relation refinements use the same selectors.
 const authors = await users
-  .include('posts', (posts) => posts.where(eq('published', true)).take(3))
-  .withCount('posts', (posts) => posts.where(eq('published', true)))
+  .include('posts', (posts) =>
+    posts.where((p) => p.published.isTrue()).take(3)
+  )
+  .withCount('posts', (posts) => posts.where((p) => p.published.isTrue()))
   .findMany();
 
 // Narrow join with a typed nested row
@@ -368,4 +371,4 @@ const perAuthor = await posts
   .findMany();
 ```
 
-For error handling, see [Error types](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/api-reference.md#error-types) in the API reference.
+For error handling, see [Error types](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/api-reference.md#queryerror) in the API reference.

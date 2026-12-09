@@ -1,11 +1,13 @@
 # Select Operations
 
+Canonical syntax and semantics: [Query API design](design/query-dx.md).
+
 These examples assume a table is already set up. See the
 [Introduction](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/introduction.md) or [Chainable API](https://github.com/kiranojhanp/pgbuddy/blob/master/docs/chainable-api.md) for setup.
 The schema used here has fields: `id`, `name`, `email`, `status`, `age`,
 `last_login`, `deleted_at`, `created_at`.
 
-The canonical callback names are `u` for a source row, `g` for a group proxy,
+The canonical callback names are `u` for a source row, `g` for a group proxy, `a` for a whole-table aggregate proxy,
 and `r` for a projected result.
 
 ## Basic queries
@@ -236,7 +238,7 @@ use `.as()` for self-joins and duplicate names.
 const rows = await users
   .innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id))
   .where(({ posts }) => posts.published.isTrue())
-  .orderBy(({ posts }) => posts.createdAt.desc())
+  .orderBy(({ posts }) => posts.id.desc())
   .findMany();
 // Array<User & { posts: Post }>
 ```
@@ -276,4 +278,3 @@ await db.transaction(async (tx) => {
 - Bound result sets with `take`/`defaultTake`; optionally set `maxSkip`.
 - Use `findManyAndCount()` when you need a page and total in one batch.
 - Prefer keyset cursors over large offsets.
-- Put the most selective conditions first.

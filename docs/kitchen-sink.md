@@ -1,5 +1,7 @@
 # Ecommerce Kitchen Sink
 
+Canonical syntax and semantics: [Query API design](design/query-dx.md).
+
 The kitchen sink is a compact reference for the full pgbuddy surface against an
 ecommerce schema.
 
@@ -38,7 +40,6 @@ It declares direct relations in both directions:
 | Pagination | `findManyAndCount` via a validated app-level table query helper |
 | Filtering | Typed row predicates, `whereIf`, composable `and`/`or`/`not`, `whereRaw` |
 | Projection | selector `select`, `omit`, `distinct`, `distinctOn`, `distinctOnExpr`, `selectExpr`, `computed` |
-| Pagination | `skip`, `take`, `orderBy` selector arrays with `NULLS`, `orderByRaw`, single and composite `cursor` |
 | Relations | callback `include`, `withCount` refinement, `.any`/`.none`/`.all` quantifiers |
 | Joins | table-object `innerJoin`/`leftJoin`, `.as()` for self-joins, nested right rows by default, flat selector `select`, join-scope `where`/`orderBy`/`first` |
 | Grouping | `groupBy` selector, `select((g) => ...)`, projected `having`/`orderBy`, `groupByExpr` escape hatch, conditional `db.filtered`, grouped `findFirstOrThrow` |

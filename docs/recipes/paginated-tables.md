@@ -110,7 +110,7 @@ row as the cursor:
 ```ts
 const older = await users
   .orderBy((u) => u.id)
-  .cursor(firstVisibleId)
+  .cursor({ id: firstVisibleId })
   .take(20)
   .findManyInfinite({ direction: "backward" });
 ```

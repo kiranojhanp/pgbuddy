@@ -1,5 +1,7 @@
 # API Reference
 
+Canonical syntax and semantics: [Query API design](design/query-dx.md).
+
 ## PgBuddyClient
 
 ### Constructor
@@ -61,6 +63,21 @@ await db.transaction(async (tx) => {
 });
 ```
 
+Retry is opt-in:
+
+```typescript
+await db.transaction(fn, {
+  retry: {
+    max: 3,
+    delayMs: 25,
+    backoff: "exponential",
+    on: ["40001", "40P01"],
+  },
+});
+```
+
+The callback reruns from the beginning on retryable SQLSTATE errors.
+
 ### prepare(text)
 
 ```typescript
@@ -80,24 +97,6 @@ await findUser([1]);
 The SQL text is trusted; pgbuddy does not parse or validate it. Builder-level
 fixed-parameter plans use `Table.prepare()`; named-placeholder plans use
 `db.param()` + `Table.prepareParams()`.
-
-### transaction(callback, options?)
-
-Transaction options include isolation level, read-only, deferrable, and opt-in
-retry:
-
-```typescript
-await db.transaction(fn, {
-  retry: {
-    max: 3,
-    delayMs: 25,
-    backoff: "exponential",
-    on: ["40001", "40P01"],
-  },
-});
-```
-
-The callback is rerun from the beginning on retryable SQLSTATE errors.
 
 ### batch(queries | callback)
 

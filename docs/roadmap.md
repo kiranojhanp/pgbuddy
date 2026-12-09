@@ -19,6 +19,7 @@ full SQL AST.
 - Paginated tables, keyset infinite pages (forward/backward), row counts
 - SELECT cancellation and streaming
 - JSONB/array predicates
+- `joinSql` for raw join conditions
 
 ## Out of scope
 
@@ -28,4 +29,9 @@ full SQL AST.
 - Relation writes (`connect`/`create`/`update` graphs)
 - Multi-dialect support (PostgreSQL only)
 
-Raw join `ON` clauses remain explicit SQL by design.
+Raw join conditions use the `joinSql` tag.
+
+## Open
+
+- Adapter-table grouping
+- `describeColumns` and the server-table extension

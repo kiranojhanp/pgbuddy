@@ -1,5 +1,7 @@
 # Chainable API
 
+Canonical syntax and semantics: [Query API design](design/query-dx.md).
+
 ## Defining tables
 
 ```typescript
@@ -10,11 +12,12 @@ const sql = postgres("postgres://...");
 const db = new PgBuddyClient(sql);
 
 const UserSchema = z.object({
-  id: z.number().int(),
+  id: z.number().int().optional(),
   name: z.string(),
   email: z.string().email(),
   status: z.enum(["active", "inactive"]),
-  created_at: z.date(),
+  age: z.number().int().optional(),
+  created_at: z.date().optional(),
 });
 
 const users = db.table("users", UserSchema);
@@ -22,7 +25,7 @@ const users = db.table("users", UserSchema);
 
 ## Query syntax
 
-Reads use typed selector callbacks. `u` is a source row, `g` is a group proxy,
+Reads use typed selector callbacks. `u` is a source row, `g` is a group proxy, `a` is a whole-table aggregate proxy,
 and `r` is a projected result. The parameter name tells you which row shape a
 callback receives.
 
@@ -38,7 +41,7 @@ Sort direction and null placement live on the column: `.asc()`, `.desc()`,
 Clause order:
 
 ```text
-ungrouped: join -> where -> orderBy -> select -> terminal
+ungrouped: join -> where -> orderBy -> skip/take -> select -> terminal
 grouped:   join -> where -> groupBy -> select -> having -> orderBy -> terminal
 ```
 
@@ -497,7 +500,7 @@ plan details.
 await db.transaction(
   async (tx) => {
     const users = tx.table("users", UserSchema);
-    await users.create({ email: "ada@example.com", name: "Ada" });
+    await users.create({ email: "ada@example.com", name: "Ada", status: "active" });
 
     const jobs = await tx
       .table("jobs", JobSchema)
