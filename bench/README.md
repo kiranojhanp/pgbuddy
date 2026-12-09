@@ -1,9 +1,9 @@
 # Benchmark: raw postgres.js vs PgBuddy vs Drizzle and Kysely
 
 `compare-query.ts` measures the same filtered page query through raw
-[`postgres.js`](https://github.com/porsager/postgres), PgBuddy,
-[Drizzle ORM](https://orm.drizzle.team/), and
-[Kysely](https://kysely.dev/).
+[`postgres.js`](https://github.com/porsager/postgres), the current PgBuddy
+builder API, the PgBuddy LINQ-style API, [Drizzle ORM](https://orm.drizzle.team/),
+and [Kysely](https://kysely.dev/).
 
 The goal is not to benchmark PostgreSQL. It is to compare the builder and ORM
 overhead each library adds on top of the connection and SQL execution path.
@@ -35,6 +35,7 @@ The table is seeded with 20,000 rows by default and indexed on
 `(status, age, created_at DESC)`. Every implementation uses the same
 `postgres.js` instance and the same dataset:
 
+- The PgBuddy LINQ case uses `where((u) => u.status.eq(...).and(u.age.gte(...)))`.
 - Drizzle uses `drizzle-orm/postgres-js`.
 - Kysely uses `kysely-postgres-js`.
 
@@ -47,12 +48,14 @@ return the same row IDs. The benchmark aborts if they diverge.
 bun run bench
 ```
 
-Defaults: 20,000 rows, 2 seconds per task, 500 ms warmup, in-process PGlite.
+Defaults: 20,000 rows, 2 seconds per task per round, 500 ms warmup, four
+alternating-order rounds, in-process PGlite. Alternating the task order avoids
+giving later tasks a systematic JIT/GC disadvantage.
 
 Override the workload:
 
 ```bash
-BENCH_ROWS=100000 BENCH_TIME=5000 BENCH_WARMUP=1000 bun run bench
+BENCH_ROWS=100000 BENCH_TIME=5000 BENCH_WARMUP=1000 BENCH_ROUNDS=4 bun run bench
 ```
 
 Use a real PostgreSQL server:
@@ -67,26 +70,31 @@ database whose `bench_users` table you care about.
 ## Latest result
 
 Last run: 9 December 2026. Environment: Apple M1, macOS 27.0.1, Bun 1.2.19,
-PGlite, 20,000 rows, three runs at 3 seconds per task and 1 second warmup. The
-table uses the median of each run's median latency; averages are more sensitive
-to outliers.
+PGlite, 20,000 rows, eight alternating-order rounds at 2 seconds per task with
+500 ms warmup. The table reports the median of the rounds.
 
 | Implementation | Median latency | Median throughput |
 | --- | ---: | ---: |
-| Raw postgres.js | 431,625 ns (0.432 ms) | 2,317 ops/s |
-| PgBuddy | 464,417 ns (0.464 ms) | 2,153 ops/s |
-| Kysely | 466,000 ns (0.466 ms) | 2,146 ops/s |
-| Drizzle ORM | 680,500 ns (0.681 ms) | 1,470 ops/s |
+| Raw postgres.js | 475,916 ns (0.476 ms) | 2,101 ops/s |
+| PgBuddy | 499,584 ns (0.500 ms) | 2,002 ops/s |
+| PgBuddy LINQ | 495,188 ns (0.495 ms) | 2,019 ops/s |
+| Kysely | 503,198 ns (0.503 ms) | 1,987 ops/s |
+| Drizzle ORM | 765,104 ns (0.765 ms) | 1,308 ops/s |
 
-In this run, PgBuddy and Kysely were within roughly 8% of raw `postgres.js`;
-Drizzle added roughly 58%. Treat the ranking as the useful signal, not the
-absolute numbers. PGlite is in-process, so builder overhead looks larger here
+In this run, the builder API was within roughly 5.0% of raw `postgres.js`, the
+LINQ-style API within roughly 4.1%, and Kysely within roughly 5.7%. The LINQ
+query is slightly faster than the builder API. Drizzle added roughly 61%.
+Treat the ranking as the useful signal, not the absolute numbers. The remaining
+gap to raw `postgres.js` is mostly the deferred/batch terminal contract and
+result plumbing; the raw benchmark has no equivalent deferred contract. PGlite is in-process, so builder overhead looks larger here
 than it will against a remote PostgreSQL server.
 
-The query-builder changes in this revision are not fully visible in this
-database-bound benchmark. A builder-only microbenchmark showed relation-aware
-chains dropping from roughly 2.7 µs to 0.5 µs and five-`where` chains from
-roughly 5.2 µs to 1.3 µs.
+The lambda path uses cached row proxies, prototype-based column and predicate
+handles, symbol-backed scope metadata, a two-operand fast path for `.and()` /
+`.or()`, and trusted column predicates that skip redundant Zod value
+validation. Free predicate helpers are still validated. The generated SQL is
+identical to the builder query, so runtime differences are builder overhead
+only.
 
 ## How to read this
 

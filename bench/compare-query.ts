@@ -32,6 +32,7 @@ import { getAvailablePort } from "../tests/helpers/pglite";
 const BENCH_ROWS = clampInteger(Number(process.env.BENCH_ROWS ?? 20_000), 100, 1_000_000);
 const BENCH_TIME = clampInteger(Number(process.env.BENCH_TIME ?? 2_000), 250, 60_000);
 const BENCH_WARMUP = clampInteger(Number(process.env.BENCH_WARMUP ?? 500), 0, 60_000);
+const BENCH_ROUNDS = clampInteger(Number(process.env.BENCH_ROUNDS ?? 4), 1, 10);
 const ACTIVE_STATUS = "active";
 const MIN_AGE = 40;
 const PAGE_SIZE = 25;
@@ -65,6 +66,17 @@ interface KyselyDatabase {
 function clampInteger(value: number, min: number, max: number): number {
   if (!Number.isFinite(value)) return min;
   return Math.min(max, Math.max(min, Math.trunc(value)));
+}
+
+function median(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  const upper = sorted[middle] ?? 0;
+  if (sorted.length % 2 === 0) {
+    return ((sorted[middle - 1] ?? upper) + upper) / 2;
+  }
+  return upper;
 }
 
 async function openDatabase() {
@@ -184,6 +196,13 @@ async function main() {
         .take(PAGE_SIZE)
         .findMany();
 
+    const linqQuery = () =>
+      currentUsers
+        .where((u) => u.status.eq(ACTIVE_STATUS).and(u.age.gte(MIN_AGE)))
+        .orderBy([{ column: "created_at", direction: "DESC" }])
+        .take(PAGE_SIZE)
+        .findMany();
+
     const drizzleQuery = () =>
       drizzleDb
         .select()
@@ -207,15 +226,17 @@ async function main() {
         .limit(PAGE_SIZE)
         .execute();
 
-    const [rawRows, currentRows, drizzleRows, kyselyRows] = [
+    const [rawRows, currentRows, linqRows, drizzleRows, kyselyRows] = [
       await rawQuery(),
       await currentQuery(),
+      await linqQuery(),
       await drizzleQuery(),
       await kyselyQuery(),
     ];
 
     const rawIds = ids(rawRows);
     assertSameIds("current PgBuddy", rawIds, ids(currentRows));
+    assertSameIds("LINQ PgBuddy", rawIds, ids(linqRows));
     assertSameIds("Drizzle", rawIds, ids(drizzleRows));
     assertSameIds("Kysely", rawIds, ids(kyselyRows));
 
@@ -224,31 +245,74 @@ async function main() {
         `ORDER BY created_at DESC LIMIT ${PAGE_SIZE} (${rawIds.length} rows)\n`
     );
 
-    const bench = new Bench({
-      name: "PgBuddy query overhead",
-      time: BENCH_TIME,
-      warmupTime: BENCH_WARMUP,
-      warmup: true,
-    });
+    const tasks = [
+      { name: "raw postgres.js", fn: rawQuery },
+      { name: "pgbuddy", fn: currentQuery },
+      { name: "pgbuddy linq", fn: linqQuery },
+      { name: "drizzle orm", fn: drizzleQuery },
+      { name: "kysely", fn: kyselyQuery },
+    ];
 
-    bench
-      .add("raw postgres.js", async () => {
-        await rawQuery();
-      })
-      .add("pgbuddy", async () => {
-        await currentQuery();
-      })
-      .add("drizzle orm", async () => {
-        await drizzleQuery();
-      })
-      .add("kysely", async () => {
-        await kyselyQuery();
+    type RoundResult = {
+      name: string;
+      latencyNs: number;
+      throughput: number;
+      samples: number;
+    };
+
+    const results = new Map<string, RoundResult[]>();
+
+    for (let round = 0; round < BENCH_ROUNDS; round += 1) {
+      // Alternate task order so later tasks do not systematically win or lose
+      // because of JIT and GC state from the previous task.
+      const ordered = round % 2 === 0 ? tasks : [...tasks].reverse();
+      const bench = new Bench({
+        name: "PgBuddy query overhead",
+        time: BENCH_TIME,
+        warmupTime: BENCH_WARMUP,
+        warmup: true,
       });
 
-    await bench.run();
+      for (const task of ordered) {
+        bench.add(task.name, async () => {
+          await task.fn();
+        });
+      }
 
-    console.log(bench.name);
-    console.table(bench.table());
+      await bench.run();
+
+      for (const task of bench.tasks) {
+        const result = task.result;
+        if (result.state !== "completed") {
+          throw new Error(`Benchmark task did not complete: ${task.name}`);
+        }
+
+        const list = results.get(task.name) ?? [];
+        list.push({
+          name: task.name,
+          latencyNs: result.latency.p50 * 1_000_000,
+          throughput: result.throughput.p50,
+          samples: result.latency.samplesCount,
+        });
+        results.set(task.name, list);
+      }
+    }
+
+    const rows = tasks.map((task) => {
+      const list = results.get(task.name) ?? [];
+      return {
+        "Task name": task.name,
+        "Median latency (ns)": median(list.map((entry) => entry.latencyNs)).toFixed(0),
+        "Median throughput (ops/s)": median(list.map((entry) => entry.throughput)).toFixed(0),
+        Samples: list.reduce((total, entry) => total + entry.samples, 0),
+      };
+    });
+
+    console.log(
+      `PgBuddy query overhead (${BENCH_ROUNDS} alternating rounds, ` +
+        `${(BENCH_TIME / 1000).toFixed(1)}s/task/round)`
+    );
+    console.table(rows);
   } finally {
     await sql`DROP TABLE IF EXISTS bench_users`.catch(() => {});
     await stop();
