@@ -1,6 +1,67 @@
 # PgBuddy LINQ-Style API: Implementation Plan (Revised)
 
-Status: implemented through Phase 5 · 9 December 2026 · syntax review pending
+Status: implemented through Phase 5 · 9 December 2026 · review feedback applied
+
+## Update for review — feedback applied
+
+Everything from the syntax review is implemented and green. This section is the
+handoff summary; the canonical syntax below is what shipped.
+
+| # | Feedback | Status | Implementation note |
+| --- | --- | --- | --- |
+| 1 | One destructured join scope | Done | Join callbacks receive `{ baseName, joinedName }`. Table names are default aliases. Key-selector joins and the third `sql` callback argument were removed. |
+| 2 | Remove the `and`/`or` precedence trap | Done | `.and()` returns `AndPredicate` with no `.or`; `.or()` returns `OrPredicate` with no `.and`. Mixed chains are also a runtime `QueryError`. Use `or(a.and(b), c)`. |
+| 3 | `isTrue()` / `isFalse()` | Done | Added to typed columns and join columns. `.eq(true)` still works. |
+| 4 | One existence vocabulary | Done | Relations use `any` / `none` / `all`; `some` / `every` remain deprecated aliases. `all` uses `IS NOT TRUE`, so NULL fails. |
+| 5 | Direction on the column | Done | `.asc()`, `.desc()`, `.nullsFirst()`, `.nullsLast()`; `orderBy` accepts arrays. Old method names remain compatibility aliases. |
+| 6 | Define aggregates once | Done | `select(...).having(...).orderBy(...)` works on the projected result. The builder inlines aggregate expressions into `HAVING`. `g.key` was kept. |
+| 7 | Optional filter helper | Done | `whereIf(value, (row, v) => predicate)` skips only `undefined`; `0` and `""` apply. |
+| 8 | One canonical form | Partial | Clause order is documented as `join → where → groupBy → having → orderBy → select → terminal`. ESLint preset and codemod are not shipped yet. |
+
+### Answers to the remaining review questions
+
+- **Q2, joined `select`:** returns a flat projection. Nesting is only the default
+  `findMany()` shape when no `select` is used.
+- **Q5, `count()`:** returns `number`, but the SQL now casts to `int8` and the
+  decoder throws above `Number.MAX_SAFE_INTEGER`. `countBig()` is the opt-in.
+  `countDistinct()` uses the same guard.
+- **Q6, `sum(int)`:** returns `bigint`. `sum(numeric)` and `avg` stay `string`.
+  `min` / `max` keep the selected column type.
+
+### Caveats to re-review
+
+- `sum(z.number())` is typed `string | bigint`. Zod’s output type does not
+  distinguish `z.number().int()` from a float, so the runtime resolves the actual
+  schema and returns `bigint` for integer columns. Is the union acceptable, or
+  should integer columns be branded at the schema layer?
+- The type-level self-join guard covers the first join. Chained self-joins are
+  guarded at runtime only.
+- Join alias inference uses a table-name brand on the schema
+  (`NamedZodSchema` / `TableNameOf`) so existing `ZodTable<S, ...>` chains keep
+  their names without an extra generic. Is that acceptable, or is a threaded
+  name generic preferred?
+- Adapter-table grouping is still missing.
+- The ESLint preset and codemod for deprecated forms are still missing.
+- `bigint` does not survive `JSON.stringify`; this is documented.
+
+### Verification
+
+- `bun run lint` — passes
+- `bun run test:types` — passes
+- `bun test` — 308 pass, 0 fail
+- `bun run build` — passes
+
+### Files touched
+
+- `src/predicates.ts`, `src/linq/columns.ts`, `src/linq/types.ts`,
+  `src/linq/row-proxy.ts` — predicate chains, booleans, sort terms, `whereIf`
+- `src/linq/join.ts`, `src/zod-table.ts`, `src/client.ts` — join scopes,
+  table-name branding, joined operations
+- `src/linq/group.ts`, `src/zod-table.ts` — select-first grouping, counts,
+  `sum(int)`
+- `src/adapter.ts` — `whereIf` and sort-term parity
+- `tests/integration/linq-where.test.ts`, `tests/types/linq-where.types.ts` —
+  runtime and type coverage
 
 ## Current implemented syntax
 
