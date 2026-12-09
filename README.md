@@ -37,7 +37,7 @@ const { rows, total } = await users
 `rows` is typed from the schema. `total` is the filtered count from the same round trip. No code generation, no decorators, no separate runtime process.
 
 > [!NOTE]
-> **LINQ-first API.** Filters, sorting, projection, joins, grouping, and aggregates use typed callback syntax everywhere.
+> **Typed callbacks.** Filters, sorting, projection, joins, grouping, and aggregates use typed callback syntax everywhere.
 >
 > **Scope.** PgBuddy is intentionally narrow. It covers common single-table work, read-only relations, chained joins, grouped aggregates, and execution helpers. Everything outside that surface stays available through `db.sql`.
 
@@ -136,7 +136,7 @@ const user = await users.create({
 // Read — typed filters and results.
 const found = await users.where((u) => u.email.eq("ada@example.com")).findFirst();
 
-// Project with LINQ-style selectors.
+// Project with selectors.
 const summary = await users
   .where((u) => u.status.eq("active"))
   .orderBy((u) => u.created_at.desc())
@@ -534,7 +534,7 @@ If an API isn't in the docs or the installed types, say so instead of guessing.
 - Define tables with `db.table("name", ZodObjectSchema)`. Use `.optional()` for DB defaults/generated ids and `.nullable()` for nullable columns.
 - Validate external input with Zod before any write. Never pass a raw request body to a write. Use `z.strictObject` to reject unknown keys.
 - `db.sql`, `whereRaw`, `orderByRaw`, `prepare`, and `batchSQL` are for trusted SQL only. Pass values as parameters, never interpolate user input.
-- Use the canonical LINQ syntax: one line per clause, `u`/`g`/`r` callback names, `select` before grouped `having`/`orderBy`, and `isTrue()`/`isFalse()` for booleans.
+- Use the canonical query syntax: one line per clause, `u`/`g`/`r` callback names, `select` before grouped `having`/`orderBy`, and `isTrue()`/`isFalse()` for booleans.
 - Use `findManyAndCount()` for page + total, `db.batch([...])` for independent queries, and `db.transaction()` for dependent steps.
 - Don't add CTEs, set operations, window functions, migrations, or relation write graphs to PgBuddy. Use raw SQL and tell me when you do.
 

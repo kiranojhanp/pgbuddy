@@ -2,7 +2,7 @@
 
 `compare-query.ts` measures the same filtered page query through raw
 [`postgres.js`](https://github.com/porsager/postgres), the current PgBuddy
-builder API, the PgBuddy LINQ-style API, [Drizzle ORM](https://orm.drizzle.team/),
+builder API, the PgBuddy callback API, [Drizzle ORM](https://orm.drizzle.team/),
 and [Kysely](https://kysely.dev/).
 
 The goal is not to benchmark PostgreSQL. It is to compare the builder and ORM
@@ -35,7 +35,7 @@ The table is seeded with 20,000 rows by default and indexed on
 `(status, age, created_at DESC)`. Every implementation uses the same
 `postgres.js` instance and the same dataset:
 
-- The PgBuddy LINQ case uses `where((u) => u.status.eq(...).and(u.age.gte(...)))`.
+- The PgBuddy callback case uses `where((u) => u.status.eq(...).and(u.age.gte(...)))`.
 - Drizzle uses `drizzle-orm/postgres-js`.
 - Kysely uses `kysely-postgres-js`.
 
@@ -77,12 +77,12 @@ PGlite, 20,000 rows, eight alternating-order rounds at 2 seconds per task with
 | --- | ---: | ---: |
 | Raw postgres.js | 475,916 ns (0.476 ms) | 2,101 ops/s |
 | PgBuddy | 499,584 ns (0.500 ms) | 2,002 ops/s |
-| PgBuddy LINQ | 495,188 ns (0.495 ms) | 2,019 ops/s |
+| PgBuddy callbacks | 495,188 ns (0.495 ms) | 2,019 ops/s |
 | Kysely | 503,198 ns (0.503 ms) | 1,987 ops/s |
 | Drizzle ORM | 765,104 ns (0.765 ms) | 1,308 ops/s |
 
 In this run, the builder API was within roughly 5.0% of raw `postgres.js`, the
-LINQ-style API within roughly 4.1%, and Kysely within roughly 5.7%. The LINQ
+callback API within roughly 4.1%, and Kysely within roughly 5.7%. The callback
 query is slightly faster than the builder API. Drizzle added roughly 61%.
 Treat the ranking as the useful signal, not the absolute numbers. The remaining
 gap to raw `postgres.js` is mostly the deferred/batch terminal contract and

@@ -3,39 +3,6 @@ import type { Row, Sql } from "postgres";
 import type { input as ZodInput, ZodIssue, ZodObject, output as ZodOutput, ZodRawShape } from "zod";
 import { type DeferredQuery, deferredQuery } from "./deferred";
 import { Errors, QueryError, type QueryErrorCode, TableError } from "./errors";
-import {
-  createGroupKey,
-  createGroupKeyObject,
-  createGroupState,
-  LinqAggregateQuery,
-  LinqGroupedQuery,
-  type WholeAggregateProxy,
-  type WholeAggregateValues,
-} from "./linq/group";
-import {
-  compileJoinColumn,
-  compileJoinExpr,
-  createJoinRow,
-  isJoinColumn,
-  isJoinSortTerm,
-  isJoinTarget,
-  type JoinColumn,
-  type JoinColumnValue,
-  type JoinExpr,
-  type JoinRow,
-  type JoinSortTerm,
-  type JoinTarget,
-} from "./linq/join";
-import { assertScopeComplete, PredicateScope, runInScope } from "./linq/predicate-scope";
-import {
-  createRowProxy,
-  evaluateOrderSelector,
-  evaluateProjectionSelector,
-  evaluateWhere,
-  type RelationAccessor,
-} from "./linq/row-proxy";
-import type { ColumnValue, RowColumn, RowProxy, SortColumn } from "./linq/types";
-import { zodColumnNames } from "./linq/zod-fields";
 import { isSqlParam } from "./params";
 import {
   type AnyPredicate,
@@ -49,6 +16,39 @@ import {
   rawPredicateUntracked,
   type WhereInput,
 } from "./predicates";
+import {
+  AggregateQuery,
+  createGroupKey,
+  createGroupKeyObject,
+  createGroupState,
+  GroupQuery,
+  type WholeAggregateProxy,
+  type WholeAggregateValues,
+} from "./query/group";
+import {
+  compileJoinColumn,
+  compileJoinExpr,
+  createJoinRow,
+  isJoinColumn,
+  isJoinSortTerm,
+  isJoinTarget,
+  type JoinColumn,
+  type JoinColumnValue,
+  type JoinExpr,
+  type JoinRow,
+  type JoinSortTerm,
+  type JoinTarget,
+} from "./query/join";
+import { assertScopeComplete, PredicateScope, runInScope } from "./query/predicate-scope";
+import {
+  createRowProxy,
+  evaluateOrderSelector,
+  evaluateProjectionSelector,
+  evaluateWhere,
+  type RelationAccessor,
+} from "./query/row-proxy";
+import type { ColumnValue, RowColumn, RowProxy, SortColumn } from "./query/types";
+import { zodColumnNames } from "./query/zod-fields";
 import {
   type AggregateSpec,
   type CountSpec,
@@ -2123,14 +2123,14 @@ export class ZodTable<
     return this.table.exists();
   }
 
-  /** LINQ-style EXISTS convenience. */
+  /** EXISTS convenience. */
   async any(
     predicate?: (row: WhereRow<RowFromSchema<S>, R>) => AnyPredicate<RowFromSchema<S>>
   ): Promise<boolean> {
     return predicate ? this.where(predicate).exists() : this.exists();
   }
 
-  /** LINQ-style ALL convenience. SQL null does not satisfy the predicate. */
+  /** ALL convenience. SQL null does not satisfy the predicate. */
   async all(
     predicate: (row: WhereRow<RowFromSchema<S>, R>) => AnyPredicate<RowFromSchema<S>>
   ): Promise<boolean> {
@@ -2316,10 +2316,10 @@ export class ZodTable<
 
   groupBy<TKey extends RowColumn<RowFromSchema<S>>>(
     selector: (row: RowProxy<RowFromSchema<S>>) => TKey
-  ): LinqGroupedQuery<RowFromSchema<S>, ColumnValue<TKey>>;
+  ): GroupQuery<RowFromSchema<S>, ColumnValue<TKey>>;
   groupBy<TKeys extends Record<string, RowColumn<RowFromSchema<S>>>>(
     selector: (row: RowProxy<RowFromSchema<S>>) => TKeys
-  ): LinqGroupedQuery<RowFromSchema<S>, { [P in keyof TKeys]: ColumnValue<TKeys[P]> }>;
+  ): GroupQuery<RowFromSchema<S>, { [P in keyof TKeys]: ColumnValue<TKeys[P]> }>;
   groupBy(input: (row: RowProxy<RowFromSchema<S>>) => unknown): unknown {
     {
       const fields = zodColumnNames(this.schema);
@@ -2329,7 +2329,7 @@ export class ZodTable<
 
       if (isColumnLike(value)) {
         const shape = getShape(this.schema);
-        return new LinqGroupedQuery<RowFromSchema<S>, unknown>(
+        return new GroupQuery<RowFromSchema<S>, unknown>(
           this.table as unknown as Table<
             RowFromSchema<S>,
             SelectKeys<RowFromSchema<S>>,
@@ -2358,7 +2358,7 @@ export class ZodTable<
           throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
         }
         const shape = getShape(this.schema);
-        return new LinqGroupedQuery<RowFromSchema<S>, unknown>(
+        return new GroupQuery<RowFromSchema<S>, unknown>(
           this.table as unknown as Table<
             RowFromSchema<S>,
             SelectKeys<RowFromSchema<S>>,
@@ -2389,7 +2389,7 @@ export class ZodTable<
   ): Promise<WholeAggregateValues<TResult>> {
     const fields = zodColumnNames(this.schema);
     const shape = getShape(this.schema);
-    return new LinqAggregateQuery<RowFromSchema<S>>(
+    return new AggregateQuery<RowFromSchema<S>>(
       this.table as unknown as Table<
         RowFromSchema<S>,
         SelectKeys<RowFromSchema<S>>,

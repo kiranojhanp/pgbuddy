@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 
-describe("LINQ type diagnostics", () => {
+describe("Typed callback diagnostics", () => {
   test("mixed row and join predicates produce a readable overload error", () => {
     const result = spawnSync(
       "bunx",

@@ -34,7 +34,7 @@ const MappedUserSchema = z.object({
 
 type User = z.output<typeof UserSchema>;
 
-describe("LINQ-style where", () => {
+describe("Callback where", () => {
   let sql: Sql<Record<string, unknown>>;
   let stop: () => Promise<void>;
   let db: PgBuddyClient;
@@ -45,11 +45,11 @@ describe("LINQ-style where", () => {
     stop = started.stop;
     db = new PgBuddyClient(sql);
 
-    await sql`DROP TABLE IF EXISTS linq_posts;`;
-    await sql`DROP TABLE IF EXISTS linq_users;`;
-    await sql`DROP TABLE IF EXISTS linq_mapped_users;`;
+    await sql`DROP TABLE IF EXISTS cb_posts;`;
+    await sql`DROP TABLE IF EXISTS cb_users;`;
+    await sql`DROP TABLE IF EXISTS cb_mapped_users;`;
     await sql`
-      CREATE TABLE linq_users (
+      CREATE TABLE cb_users (
         id INTEGER PRIMARY KEY,
         email TEXT NOT NULL,
         status TEXT NOT NULL,
@@ -60,7 +60,7 @@ describe("LINQ-style where", () => {
       )
     `;
     await sql`
-      CREATE TABLE linq_posts (
+      CREATE TABLE cb_posts (
         id INTEGER PRIMARY KEY,
         user_id INTEGER NOT NULL,
         published BOOLEAN NOT NULL,
@@ -68,7 +68,7 @@ describe("LINQ-style where", () => {
       )
     `;
     await sql`
-      CREATE TABLE linq_mapped_users (
+      CREATE TABLE cb_mapped_users (
         id INTEGER PRIMARY KEY,
         email TEXT NOT NULL,
         last_login TIMESTAMPTZ NULL
@@ -77,18 +77,18 @@ describe("LINQ-style where", () => {
   });
 
   afterAll(async () => {
-    await sql`DROP TABLE IF EXISTS linq_posts;`;
-    await sql`DROP TABLE IF EXISTS linq_users;`;
-    await sql`DROP TABLE IF EXISTS linq_mapped_users;`;
+    await sql`DROP TABLE IF EXISTS cb_posts;`;
+    await sql`DROP TABLE IF EXISTS cb_users;`;
+    await sql`DROP TABLE IF EXISTS cb_mapped_users;`;
     await stop();
   });
 
   beforeEach(async () => {
-    await sql`DELETE FROM linq_posts;`;
-    await sql`DELETE FROM linq_users;`;
-    await sql`DELETE FROM linq_mapped_users;`;
+    await sql`DELETE FROM cb_posts;`;
+    await sql`DELETE FROM cb_users;`;
+    await sql`DELETE FROM cb_mapped_users;`;
     await sql`
-      INSERT INTO linq_users (id, email, status, age, active, last_login)
+      INSERT INTO cb_users (id, email, status, age, active, last_login)
       VALUES
         (1, 'ada@example.com', 'active', 30, TRUE, NULL),
         (2, 'grace@example.com', 'active', 17, TRUE, NOW()),
@@ -96,7 +96,7 @@ describe("LINQ-style where", () => {
         (4, 'alan@example.com', 'active', 40, FALSE, NOW())
     `;
     await sql`
-      INSERT INTO linq_posts (id, user_id, published, flagged)
+      INSERT INTO cb_posts (id, user_id, published, flagged)
       VALUES
         (1, 1, TRUE, FALSE),
         (2, 1, FALSE, FALSE),
@@ -106,22 +106,22 @@ describe("LINQ-style where", () => {
         (6, 99, TRUE, FALSE)
     `;
     await sql`
-      INSERT INTO linq_mapped_users (id, email, last_login)
+      INSERT INTO cb_mapped_users (id, email, last_login)
       VALUES
         (1, 'ada@example.com', NULL),
         (2, 'grace@example.com', NOW())
     `;
   });
 
-  const users = () => db.table("linq_users", UserSchema);
+  const users = () => db.table("cb_users", UserSchema);
 
-  const posts = () => db.table("linq_posts", PostSchema);
+  const posts = () => db.table("cb_posts", PostSchema);
 
   const usersWithPosts = () =>
-    db.table("linq_users", UserSchema, {
+    db.table("cb_users", UserSchema, {
       relations: {
         posts: {
-          table: "linq_posts",
+          table: "cb_posts",
           schema: PostSchema,
           localKey: "id",
           foreignKey: "user_id",
@@ -371,7 +371,7 @@ describe("LINQ-style where", () => {
     const countedDb = new PgBuddyClient(counted);
     expect(() =>
       countedDb
-        .table("linq_users", FloatSchema)
+        .table("cb_users", FloatSchema)
         .groupBy((u) => u.status)
         .select((g) => ({ total: g.sumInt((u) => u.score) }))
     ).toThrow(/integer or bigint/);
@@ -391,27 +391,27 @@ describe("LINQ-style where", () => {
 
   test("guards join-scope operands and mixed and/or calls", () => {
     expect(() =>
-      users().innerJoin(posts().as("posts"), ({ linq_users, posts }) => {
-        linq_users.id;
+      users().innerJoin(posts().as("posts"), ({ cb_users, posts }) => {
+        cb_users.id;
         return posts.id.eq(1);
       })
     ).toThrow(QueryError);
 
     expect(() =>
       users()
-        .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
-        .where(({ linq_users, posts }) => {
-          linq_users.id;
+        .innerJoin(posts().as("posts"), ({ cb_users, posts }) => cb_users.id.eq(posts.user_id))
+        .where(({ cb_users, posts }) => {
+          cb_users.id;
           return posts.published.isTrue();
         })
     ).toThrow(QueryError);
 
     expect(() =>
-      users().innerJoin(posts().as("posts"), ({ linq_users, posts }) => {
+      users().innerJoin(posts().as("posts"), ({ cb_users, posts }) => {
         const predicate = eq("id", 1);
         return (and as (...values: unknown[]) => unknown)(
           predicate,
-          linq_users.id.eq(posts.user_id)
+          cb_users.id.eq(posts.user_id)
         ) as never;
       })
     ).toThrow(/cannot mix/i);
@@ -419,35 +419,35 @@ describe("LINQ-style where", () => {
 
   test("supports table-object joins", async () => {
     const rows = await users()
-      .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
-      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
+      .innerJoin(posts().as("posts"), ({ cb_users, posts }) => cb_users.id.eq(posts.user_id))
+      .where(({ cb_users }) => cb_users.email.eq("ada@example.com"))
       .findMany();
 
     expect(rows).toHaveLength(2);
     expect(rows.map((row) => row.posts.published)).toEqual([true, false]);
 
     const aliased = await users()
-      .innerJoin(posts().as("p"), ({ linq_users, p }) =>
-        and(linq_users.id.eq(p.user_id), p.published.isTrue())
+      .innerJoin(posts().as("p"), ({ cb_users, p }) =>
+        and(cb_users.id.eq(p.user_id), p.published.isTrue())
       )
-      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
+      .where(({ cb_users }) => cb_users.email.eq("ada@example.com"))
       .findMany();
     expect(aliased).toHaveLength(1);
     expect(aliased[0]?.p.published).toBe(true);
 
     const scoped = await users()
-      .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .innerJoin(posts().as("posts"), ({ cb_users, posts }) => cb_users.id.eq(posts.user_id))
       .where(({ posts }) => posts.published.isTrue())
       .orderBy(({ posts }) => posts.id)
       .findMany();
     expect(scoped.map((row) => row.posts.id)).toEqual([1, 3, 4]);
 
     const projected = await users()
-      .innerJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
-      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
+      .innerJoin(posts().as("posts"), ({ cb_users, posts }) => cb_users.id.eq(posts.user_id))
+      .where(({ cb_users }) => cb_users.email.eq("ada@example.com"))
       .orderBy(({ posts }) => posts.id.desc())
-      .select(({ linq_users, posts }) => ({
-        userId: linq_users.id,
+      .select(({ cb_users, posts }) => ({
+        userId: cb_users.id,
         postId: posts.id,
         published: posts.published,
       }))
@@ -460,33 +460,33 @@ describe("LINQ-style where", () => {
     const rawJoin = await users()
       .innerJoin(
         posts().as("posts"),
-        ({ linq_users, posts }) =>
-          joinSql`${linq_users.id} = ${posts.user_id} AND ${posts.published} = ${true}`
+        ({ cb_users, posts }) =>
+          joinSql`${cb_users.id} = ${posts.user_id} AND ${posts.published} = ${true}`
       )
-      .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
+      .where(({ cb_users }) => cb_users.email.eq("ada@example.com"))
       .findMany();
     expect(rawJoin).toHaveLength(1);
     expect(rawJoin[0]?.posts.id).toBe(1);
 
     const right = await users()
-      .rightJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .rightJoin(posts().as("posts"), ({ cb_users, posts }) => cb_users.id.eq(posts.user_id))
       .where(({ posts }) => posts.user_id.eq(99))
       .findMany();
     expect(right).toHaveLength(1);
     expect(right[0]?.email).toBeNull();
 
     const full = await users()
-      .fullJoin(posts().as("posts"), ({ linq_users, posts }) => linq_users.id.eq(posts.user_id))
+      .fullJoin(posts().as("posts"), ({ cb_users, posts }) => cb_users.id.eq(posts.user_id))
       .findMany();
     expect(full).toHaveLength(6);
 
     const selfJoin = await users()
-      .leftJoin(users().as("other"), ({ linq_users, other }) => linq_users.id.eq(other.id))
+      .leftJoin(users().as("other"), ({ cb_users, other }) => cb_users.id.eq(other.id))
       .findMany();
     expect(selfJoin).toHaveLength(4);
 
     expect(() =>
-      users().innerJoin(users(), ({ linq_users, other }) => linq_users.id.eq(other.id))
+      users().innerJoin(users(), ({ cb_users, other }) => cb_users.id.eq(other.id))
     ).toThrow(QueryError);
   });
 
@@ -532,7 +532,7 @@ describe("LINQ-style where", () => {
   });
 
   test("applies columnMap to lambda predicates", async () => {
-    const mapped = db.table("linq_mapped_users", MappedUserSchema, {
+    const mapped = db.table("cb_mapped_users", MappedUserSchema, {
       columnMap: { lastLogin: "last_login" },
     });
 

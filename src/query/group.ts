@@ -481,7 +481,7 @@ const resultValues = <Result>(
     return output as Result;
   });
 
-export class LinqAggregateQuery<T extends Row> {
+export class AggregateQuery<T extends Row> {
   constructor(
     private readonly table: Table<T, SelectKeys<T>, T>,
     private readonly fields: ReadonlySet<string>,
@@ -524,7 +524,7 @@ export class LinqAggregateQuery<T extends Row> {
   }
 }
 
-export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
+export class GroupedResult<T extends Row, Result, Shape = Result> {
   constructor(
     private readonly table: Table<T, SelectKeys<T>, T>,
     private readonly keyFields: readonly string[],
@@ -535,11 +535,9 @@ export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
     private readonly order: readonly AggregateSort[] = []
   ) {}
 
-  having(
-    predicate: (r: GroupResultProxy<Shape>) => HavingExpr
-  ): LinqGroupedResult<T, Result, Shape> {
+  having(predicate: (r: GroupResultProxy<Shape>) => HavingExpr): GroupedResult<T, Result, Shape> {
     const proxy = makeResultProxy<Shape>(this.specs);
-    return new LinqGroupedResult(
+    return new GroupedResult(
       this.table,
       this.keyFields,
       this.specs,
@@ -552,13 +550,13 @@ export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
 
   orderBy(
     selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
-  ): LinqGroupedResult<T, Result, Shape> {
+  ): GroupedResult<T, Result, Shape> {
     return this.withOrder(selector);
   }
 
   private withOrder(
     selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
-  ): LinqGroupedResult<T, Result, Shape> {
+  ): GroupedResult<T, Result, Shape> {
     const proxy = makeResultProxy<Shape>(this.specs);
     const value = selector(proxy);
     const entries = (Array.isArray(value) ? value : [value]).map((entry) => {
@@ -572,7 +570,7 @@ export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
       }
       return sort;
     });
-    return new LinqGroupedResult(
+    return new GroupedResult(
       this.table,
       this.keyFields,
       this.specs,
@@ -608,7 +606,7 @@ export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
   }
 }
 
-export class LinqGroupedQuery<T extends Row, K> {
+export class GroupQuery<T extends Row, K> {
   constructor(
     private readonly table: Table<T, SelectKeys<T>, T>,
     private readonly keyFields: readonly (keyof T & string)[],
@@ -621,7 +619,7 @@ export class LinqGroupedQuery<T extends Row, K> {
 
   select<TResult extends Record<string, unknown>>(
     selector: (g: GroupProxy<T, K>) => TResult
-  ): LinqGroupedResult<T, GroupResultValues<TResult>, TResult> {
+  ): GroupedResult<T, GroupResultValues<TResult>, TResult> {
     const sql = this.table.getSql();
     const proxy = makeGroupProxy(
       this.state,
@@ -645,7 +643,7 @@ export class LinqGroupedQuery<T extends Row, K> {
       }
     }
 
-    return new LinqGroupedResult<T, GroupResultValues<TResult>, TResult>(
+    return new GroupedResult<T, GroupResultValues<TResult>, TResult>(
       this.table,
       this.keyFields,
       specs,

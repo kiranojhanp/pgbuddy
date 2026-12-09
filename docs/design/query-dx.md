@@ -1,6 +1,6 @@
-# PgBuddy LINQ API Design
+# PgBuddy Query API Design
 
-Status: canonical LINQ surface · 9 December 2026
+Status: canonical query surface · 9 December 2026
 
 ## Decision
 

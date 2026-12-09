@@ -36,7 +36,7 @@ It declares direct relations in both directions:
 | Plans | `explain()` |
 | Batch | `db.batch` with deferred builders and synchronous pending-query callback |
 | Pagination | `findManyAndCount` via a validated app-level table query helper |
-| Filtering | LINQ row predicates, `whereIf`, composable `and`/`or`/`not`, `whereRaw` |
+| Filtering | Typed row predicates, `whereIf`, composable `and`/`or`/`not`, `whereRaw` |
 | Projection | selector `select`, `omit`, `distinct`, `distinctOn`, `distinctOnExpr`, `selectExpr`, `computed` |
 | Pagination | `skip`, `take`, `orderBy` selector arrays with `NULLS`, `orderByRaw`, single and composite `cursor` |
 | Relations | callback `include`, `withCount` refinement, `.any`/`.none`/`.all` quantifiers |
@@ -76,8 +76,7 @@ const rows = await users
   .findMany();
 ```
 
-`include` and `withCount` refinements use the same LINQ selectors as the main
-query surface, plus `take`.
+`include` and `withCount` refinements use the same selectors as the main query surface, plus `take`.
 
 ### Computed fields and writes
 

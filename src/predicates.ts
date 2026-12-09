@@ -1,14 +1,14 @@
 import type { Row } from "postgres";
 import { Errors, QueryError } from "./errors";
-import { isJoinExpr, type JoinExpr } from "./linq/join";
+import { isJoinExpr, type JoinExpr } from "./query/join";
 import {
   currentScope,
   markTrackedConsumed,
   mergeTrackedScopes,
   registerTracked,
   trackedScope,
-} from "./linq/predicate-scope";
-import { COLUMN } from "./linq/symbols";
+} from "./query/predicate-scope";
+import { COLUMN } from "./query/symbols";
 import type { LikePattern, SqlFragment, WhereCondition } from "./types";
 
 const PREDICATE = Symbol("pgbuddy.predicate");

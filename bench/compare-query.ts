@@ -196,7 +196,7 @@ async function main() {
         .take(PAGE_SIZE)
         .findMany();
 
-    const linqQuery = () =>
+    const callbackQuery = () =>
       currentUsers
         .where((u) => u.status.eq(ACTIVE_STATUS).and(u.age.gte(MIN_AGE)))
         .orderBy([{ column: "created_at", direction: "DESC" }])
@@ -226,17 +226,17 @@ async function main() {
         .limit(PAGE_SIZE)
         .execute();
 
-    const [rawRows, currentRows, linqRows, drizzleRows, kyselyRows] = [
+    const [rawRows, currentRows, callbackRows, drizzleRows, kyselyRows] = [
       await rawQuery(),
       await currentQuery(),
-      await linqQuery(),
+      await callbackQuery(),
       await drizzleQuery(),
       await kyselyQuery(),
     ];
 
     const rawIds = ids(rawRows);
     assertSameIds("current PgBuddy", rawIds, ids(currentRows));
-    assertSameIds("LINQ PgBuddy", rawIds, ids(linqRows));
+    assertSameIds("PgBuddy callbacks", rawIds, ids(callbackRows));
     assertSameIds("Drizzle", rawIds, ids(drizzleRows));
     assertSameIds("Kysely", rawIds, ids(kyselyRows));
 
@@ -248,7 +248,7 @@ async function main() {
     const tasks = [
       { name: "raw postgres.js", fn: rawQuery },
       { name: "pgbuddy", fn: currentQuery },
-      { name: "pgbuddy linq", fn: linqQuery },
+      { name: "pgbuddy callbacks", fn: callbackQuery },
       { name: "drizzle orm", fn: drizzleQuery },
       { name: "kysely", fn: kyselyQuery },
     ];

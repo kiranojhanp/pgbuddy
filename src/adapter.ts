@@ -2,9 +2,13 @@ import type { Row } from "postgres";
 import { type ZodObject, type ZodRawShape, z } from "zod";
 import type { DeferredQuery } from "./deferred";
 import { Errors, QueryError } from "./errors";
-import { evaluateOrderSelector, evaluateProjectionSelector, evaluateWhere } from "./linq/row-proxy";
-import type { ColumnValue, RowColumn, RowProxy, SortColumn } from "./linq/types";
 import type { AnyPredicate } from "./predicates";
+import {
+  evaluateOrderSelector,
+  evaluateProjectionSelector,
+  evaluateWhere,
+} from "./query/row-proxy";
+import type { ColumnValue, RowColumn, RowProxy, SortColumn } from "./query/types";
 import type { GroupedExprQuery, ProjectedQuery, Table } from "./table";
 import type {
   ColumnCodecs,

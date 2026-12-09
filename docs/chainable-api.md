@@ -310,8 +310,7 @@ const allPublished = await users
 are zero related rows. `orderByRelated` sorts parents by a correlated aggregate,
 and many-to-many relations use `through` instead of `foreignKey`.
 
-`include` also accepts an optional refinement. Refinements use the same LINQ
-selectors as the main query surface, plus `take`.
+`include` also accepts an optional refinement. Refinements use the same selectors as the main query surface, plus `take`.
 
 ## Joins
 

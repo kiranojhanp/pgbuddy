@@ -125,46 +125,6 @@ export {
   PostgresErrorCodes,
 } from "./database-errors";
 export type {
-  Aggregate,
-  AggregateSort,
-  AggregateSortInput,
-  GroupKeyRef,
-  GroupProxy,
-  GroupResultProxy,
-  GroupResultValues,
-  HavingExpr,
-  WholeAggregate,
-  WholeAggregateProxy,
-  WholeAggregateValues,
-} from "./linq/group";
-export {
-  LinqAggregateQuery,
-  LinqGroupedQuery,
-  LinqGroupedResult,
-} from "./linq/group";
-export type {
-  JoinColumn,
-  JoinExpr,
-  JoinRow,
-  JoinSortTerm,
-  JoinTarget,
-} from "./linq/join";
-export { joinSql } from "./linq/join";
-export type {
-  ArrayColumn,
-  BoolColumn,
-  Column,
-  ColumnFor,
-  ColumnValue,
-  JsonColumn,
-  NullableColumn,
-  OrderedColumn,
-  RowColumn,
-  RowProxy,
-  SortColumn,
-  TextColumn,
-} from "./linq/types";
-export type {
   AndPredicate,
   AnyPredicate,
   MixedPredicateError,
@@ -201,6 +161,46 @@ export {
   or,
   startsWith,
 } from "./predicates";
+export type {
+  Aggregate,
+  AggregateSort,
+  AggregateSortInput,
+  GroupKeyRef,
+  GroupProxy,
+  GroupResultProxy,
+  GroupResultValues,
+  HavingExpr,
+  WholeAggregate,
+  WholeAggregateProxy,
+  WholeAggregateValues,
+} from "./query/group";
+export {
+  AggregateQuery,
+  GroupedResult,
+  GroupQuery,
+} from "./query/group";
+export type {
+  JoinColumn,
+  JoinExpr,
+  JoinRow,
+  JoinSortTerm,
+  JoinTarget,
+} from "./query/join";
+export { joinSql } from "./query/join";
+export type {
+  ArrayColumn,
+  BoolColumn,
+  Column,
+  ColumnFor,
+  ColumnValue,
+  JsonColumn,
+  NullableColumn,
+  OrderedColumn,
+  RowColumn,
+  RowProxy,
+  SortColumn,
+  TextColumn,
+} from "./query/types";
 export type { InfinitePage } from "./table";
 export type {
   IncludedRelations,

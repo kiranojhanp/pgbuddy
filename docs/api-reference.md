@@ -311,7 +311,7 @@ const rows = await users
 
 - `relation: "many"` returns an array; `"one"` returns a record or `null`.
 - `include` accepts a refinement callback. `take` applies per parent row.
-- Relation refinements use the same LINQ selectors as the main query surface.
+- Relation refinements use the same selectors as the main query surface.
 - `withCount("posts")` adds `posts_count: number` to each row. It accepts a
   refinement: `withCount("posts", (posts) => posts.where((p) => p.published.isTrue()))`
   counts matching rows only (order/take/select are ignored for counts).
@@ -693,7 +693,7 @@ Returns `true` when at least one record matches.
 any(predicate?: (row: WhereRow<T, R>) => AnyPredicate<T>): Promise<boolean>
 ```
 
-LINQ-style existence check. `any(predicate)` is shorthand for
+Existence check. `any(predicate)` is shorthand for
 `.where(predicate).exists()`.
 
 #### all(predicate)
