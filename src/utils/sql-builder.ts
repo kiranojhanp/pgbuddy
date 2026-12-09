@@ -131,7 +131,7 @@ export function buildWhereConditions<T extends Row>(
 ): SqlFragment {
   if (!where) return sql``;
 
-  const expression = buildWhereInputExpression(sql, where, options);
+  const expression = buildWhereInputExpression(sql, where, options, true);
   return expression ? sql`WHERE ${expression}` : sql``;
 }
 
@@ -145,8 +145,9 @@ export function buildWhereExpression<T extends Row>(
   inputs: readonly WhereInput<T>[],
   options?: NameOptions
 ): SqlFragment | null {
+  const single = inputs.length === 1;
   const fragments = inputs
-    .map((input) => buildWhereInputExpression(sql, input, options))
+    .map((input) => buildWhereInputExpression(sql, input, options, single))
     .filter((fragment): fragment is SqlFragment => fragment !== null);
 
   if (!fragments.length) return null;
@@ -166,13 +167,23 @@ export function buildWhereInputs<T extends Row>(
   return expression ? sql`WHERE ${expression}` : sql``;
 }
 
+/** @internal Build a standalone predicate fragment for terminals. */
+export function buildPredicateFragment<T extends Row>(
+  sql: Sql<Record<string, unknown>>,
+  predicate: Predicate<T>,
+  options?: NameOptions
+): SqlFragment {
+  return buildPredicate(sql, predicate, options);
+}
+
 function buildWhereInputExpression<T extends Row>(
   sql: Sql<Record<string, unknown>>,
   input: WhereInput<T>,
-  options?: NameOptions
+  options?: NameOptions,
+  topLevel = false
 ): SqlFragment | null {
   if (isPredicate(input)) {
-    return buildPredicate(sql, input as Predicate<T>, options);
+    return buildPredicate(sql, input as Predicate<T>, options, !topLevel);
   }
 
   if (Array.isArray(input)) {
@@ -186,7 +197,8 @@ function buildWhereInputExpression<T extends Row>(
 function buildPredicate<T extends Row>(
   sql: Sql<Record<string, unknown>>,
   predicate: Predicate<T>,
-  options?: NameOptions
+  options?: NameOptions,
+  parenthesize = true
 ): SqlFragment {
   const node = getPredicateNode(predicate);
 
@@ -232,7 +244,8 @@ function buildPredicate<T extends Row>(
       }
       const escaped = escapeLikeValue(encoded);
       const pattern = getLikePattern(escaped, node.pattern);
-      return sql`${sql(field)} LIKE ${pattern}`;
+      const operator = node.caseInsensitive ? sql.unsafe("ILIKE") : sql.unsafe("LIKE");
+      return sql`${sql(field)} ${operator} ${pattern} ${sql.unsafe("ESCAPE '\\'")}`;
     }
 
     case "operator": {
@@ -264,18 +277,22 @@ function buildPredicate<T extends Row>(
       if (node.predicates.length === 0) {
         throw new QueryError(Errors.WHERE.INVALID_CONDITIONS, { code: "INVALID_WHERE" });
       }
-      const separator = node.type === "and" ? sql` AND ` : sql` OR `;
+      const separator = node.type === "and" ? sql`AND` : sql`OR`;
       const combined = node.predicates
         .map((inner) => buildPredicate(sql, inner, options))
         .reduce(
           (acc, fragment, index) => (index === 0 ? fragment : sql`${acc} ${separator} ${fragment}`),
           sql``
         );
-      return sql`(${combined})`;
+      return parenthesize ? sql`(${combined})` : combined;
     }
 
     case "not": {
       return sql`NOT (${buildPredicate(sql, node.predicate, options)})`;
+    }
+
+    case "constant": {
+      return sql.unsafe(node.value ? "TRUE" : "FALSE");
     }
 
     case "raw": {
@@ -482,7 +499,7 @@ export function createLikeCondition(
   const escapedValue = escapeLikeValue(value);
   const likePattern = getLikePattern(escapedValue, pattern);
 
-  return sql`${sql(field)} ${sql.unsafe(operator)} ${likePattern}`;
+  return sql`${sql(field)} ${sql.unsafe(operator)} ${likePattern} ${sql.unsafe("ESCAPE '\\'")}`;
 }
 
 /**

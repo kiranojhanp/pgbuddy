@@ -53,6 +53,40 @@ describe("Valibot and Yup adapters", () => {
     );
   });
 
+  test("supports lambda predicates through an adapter", async () => {
+    const schema = v.object({
+      id: v.number(),
+      email: v.pipe(v.string(), v.email()),
+      status: v.picklist(["active", "inactive"]),
+    });
+
+    const users = valibotDb.table("valibot_users", schema);
+    await users.create({ id: 10, email: "lambda@example.com", status: "active" });
+
+    const found = await users.where((u) => u.email.eq("lambda@example.com")).findFirst();
+    expect(found?.id).toBe(10);
+  });
+
+  test("supports selector orderBy, select, any and all through an adapter", async () => {
+    const schema = v.object({
+      id: v.number(),
+      email: v.pipe(v.string(), v.email()),
+      status: v.picklist(["active", "inactive"]),
+    });
+
+    const users = valibotDb.table("valibot_users", schema);
+    await users.create({ id: 20, email: "selector@example.com", status: "inactive" });
+
+    const rows = await users
+      .orderBy((u) => u.id)
+      .select((u) => ({ id: u.id, email: u.email }))
+      .findMany();
+    expect(rows.some((row) => row.id === 20)).toBe(true);
+
+    await expect(users.any((u) => u.id.eq(20))).resolves.toBe(true);
+    await expect(users.all((u) => u.id.gte(0))).resolves.toBe(true);
+  });
+
   test("validates through Yup", async () => {
     const schema = yup.object({
       id: yup.number().required(),

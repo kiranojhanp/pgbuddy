@@ -1,8 +1,17 @@
 import type { Row } from "postgres";
 import { Errors, QueryError } from "./errors";
+import {
+  currentScope,
+  markTrackedConsumed,
+  mergeTrackedScopes,
+  registerTracked,
+  trackedScope,
+} from "./linq/predicate-scope";
+import { COLUMN } from "./linq/symbols";
 import type { LikePattern, SqlFragment, WhereCondition } from "./types";
 
 const PREDICATE = Symbol("pgbuddy.predicate");
+const TRUSTED = Symbol("pgbuddy.trusted");
 
 type ComparisonOperator = "=" | "!=" | ">" | "<" | ">=" | "<=";
 type LikeOperator = "LIKE" | "ILIKE";
@@ -42,6 +51,7 @@ export type PredicateNode<T extends Row> =
       field: keyof T & string;
       pattern: StringPattern;
       value: string;
+      caseInsensitive?: boolean;
     }
   | {
       type: "between";
@@ -67,6 +77,10 @@ export type PredicateNode<T extends Row> =
   | {
       type: "raw";
       fragment: SqlFragment;
+    }
+  | {
+      type: "constant";
+      value: boolean;
     };
 
 /**
@@ -83,7 +97,16 @@ export type PredicateNode<T extends Row> =
  */
 export interface Predicate<T extends Row> {
   readonly [PREDICATE]: PredicateNode<T>;
+  and(other: Predicate<T>): Predicate<T>;
+  or(other: Predicate<T>): Predicate<T>;
+  not(): Predicate<T>;
 }
+
+type ColumnLike = {
+  readonly [COLUMN]: true;
+  readonly field: string;
+  toPredicate(): Predicate<Row>;
+};
 
 /**
  * All the shapes accepted by `where`:
@@ -93,8 +116,45 @@ export interface Predicate<T extends Row> {
  */
 export type WhereInput<T extends Row> = Partial<T> | WhereCondition<T>[] | Predicate<T>;
 
-function createPredicate<T extends Row>(node: PredicateNode<T>): Predicate<T> {
-  return Object.freeze({ [PREDICATE]: node });
+class PredicateImpl<T extends Row> implements Predicate<T> {
+  readonly [PREDICATE]: PredicateNode<T>;
+
+  constructor(node: PredicateNode<T>) {
+    this[PREDICATE] = node;
+  }
+
+  and(other: Predicate<T>): Predicate<T> {
+    return andTwo(this, other);
+  }
+
+  or(other: Predicate<T>): Predicate<T> {
+    return orTwo(this, other);
+  }
+
+  not(): Predicate<T> {
+    return notPredicates(this);
+  }
+}
+
+function createPredicate<T extends Row>(
+  node: PredicateNode<T>,
+  scope = currentScope(),
+  trusted = false
+): Predicate<T> {
+  const predicate = new PredicateImpl(node);
+  if (trusted) (predicate as { [TRUSTED]?: boolean })[TRUSTED] = true;
+  registerTracked(predicate, scope);
+  return predicate;
+}
+
+/** Mark a predicate as created from typed column methods. */
+export function markPredicateTrusted<T extends Row>(predicate: Predicate<T>): Predicate<T> {
+  (predicate as { [TRUSTED]?: boolean })[TRUSTED] = true;
+  return predicate;
+}
+
+export function isPredicateTrusted(predicate: object): boolean {
+  return (predicate as { [TRUSTED]?: boolean })[TRUSTED] === true;
 }
 
 export function isPredicate(value: unknown): value is Predicate<Row> {
@@ -103,6 +163,22 @@ export function isPredicate(value: unknown): value is Predicate<Row> {
     value !== null &&
     (value as { [PREDICATE]?: unknown })[PREDICATE] !== undefined
   );
+}
+
+export function isColumnLike(value: unknown): value is ColumnLike {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    (value as { [COLUMN]?: unknown })[COLUMN] === true &&
+    typeof (value as { toPredicate?: unknown }).toPredicate === "function"
+  );
+}
+
+function normalizePredicate<T extends Row>(value: Predicate<T>): Predicate<T> {
+  if (isColumnLike(value)) {
+    return value.toPredicate() as Predicate<T>;
+  }
+  return value;
 }
 
 export function getPredicateNode<T extends Row>(predicate: Predicate<T>): PredicateNode<T> {
@@ -125,12 +201,14 @@ function assertLikeValue(field: string, value: unknown): asserts value is string
 
 /** `field = value` */
 export function eq<T extends Row, K extends keyof T & string>(field: K, value: T[K]): Predicate<T> {
+  if (value === null) return createPredicate({ type: "null", field, negated: false });
   assertComparisonValue(field, "=", value);
   return createPredicate({ type: "comparison", field, operator: "=", value });
 }
 
 /** `field <> value` */
 export function ne<T extends Row, K extends keyof T & string>(field: K, value: T[K]): Predicate<T> {
+  if (value === null) return createPredicate({ type: "null", field, negated: true });
   assertComparisonValue(field, "!=", value);
   return createPredicate({ type: "comparison", field, operator: "!=", value });
 }
@@ -170,8 +248,12 @@ export function inArray<T extends Row, K extends keyof T & string>(
   field: K,
   values: readonly T[K][]
 ): Predicate<T> {
-  if (!Array.isArray(values) || values.length === 0) {
+  if (!Array.isArray(values)) {
     throw new QueryError(Errors.WHERE.INVALID_IN(field), { code: "INVALID_WHERE" });
+  }
+  if (values.length === 0) return createPredicate({ type: "constant", value: false });
+  if (values.some((value) => value === null || value === undefined)) {
+    throw new QueryError(Errors.WHERE.INVALID_IN_NULL(field), { code: "INVALID_WHERE" });
   }
   return createPredicate({ type: "in", field, values, negated: false });
 }
@@ -181,8 +263,12 @@ export function notInArray<T extends Row, K extends keyof T & string>(
   field: K,
   values: readonly T[K][]
 ): Predicate<T> {
-  if (!Array.isArray(values) || values.length === 0) {
+  if (!Array.isArray(values)) {
     throw new QueryError(Errors.WHERE.INVALID_IN(field), { code: "INVALID_WHERE" });
+  }
+  if (values.length === 0) return createPredicate({ type: "constant", value: true });
+  if (values.some((value) => value === null || value === undefined)) {
+    throw new QueryError(Errors.WHERE.INVALID_IN_NULL(field), { code: "INVALID_WHERE" });
   }
   return createPredicate({ type: "in", field, values, negated: true });
 }
@@ -326,6 +412,21 @@ export function endsWith<T extends Row, K extends keyof T & string>(
   return createPredicate({ type: "stringPattern", field, pattern: "endsWith", value });
 }
 
+/** Case-insensitive literal containment; wildcard characters are escaped. */
+export function icontains<T extends Row, K extends keyof T & string>(
+  field: K,
+  value: string
+): Predicate<T> {
+  assertLikeValue(field, value);
+  return createPredicate({
+    type: "stringPattern",
+    field,
+    pattern: "contains",
+    value,
+    caseInsensitive: true,
+  });
+}
+
 /** `field BETWEEN low AND high` */
 export function between<T extends Row, K extends keyof T & string>(
   field: K,
@@ -348,25 +449,122 @@ export function notBetween<T extends Row, K extends keyof T & string>(
   return createPredicate({ type: "between", field, low, high, negated: true });
 }
 
+function combineTwoScopes<T extends Row>(
+  left: Predicate<T>,
+  right: Predicate<T>
+): ReturnType<typeof currentScope> {
+  let scope = currentScope();
+  const leftScope = trackedScope(left);
+  if (leftScope) {
+    if (scope && scope !== leftScope) {
+      throw new QueryError(Errors.WHERE.SCOPE_MISMATCH, { code: "INVALID_WHERE" });
+    }
+    scope = leftScope;
+  }
+  const rightScope = trackedScope(right);
+  if (rightScope) {
+    if (scope && scope !== rightScope) {
+      throw new QueryError(Errors.WHERE.SCOPE_MISMATCH, { code: "INVALID_WHERE" });
+    }
+    scope = rightScope;
+  }
+  return scope;
+}
+
+function andTwo<T extends Row>(left: Predicate<T>, right: Predicate<T>): Predicate<T> {
+  const scope = combineTwoScopes(left, right);
+  const leftColumn = isColumnLike(left);
+  const rightColumn = isColumnLike(right);
+  const leftPredicate = leftColumn ? (left.toPredicate() as Predicate<T>) : left;
+  const rightPredicate = rightColumn ? (right.toPredicate() as Predicate<T>) : right;
+
+  if (leftColumn) markTrackedConsumed(left);
+  if (rightColumn) markTrackedConsumed(right);
+  markTrackedConsumed(leftPredicate);
+  markTrackedConsumed(rightPredicate);
+  const trusted = isPredicateTrusted(leftPredicate) && isPredicateTrusted(rightPredicate);
+
+  return createPredicate(
+    { type: "and", predicates: [leftPredicate, rightPredicate] },
+    scope,
+    trusted
+  );
+}
+
+function orTwo<T extends Row>(left: Predicate<T>, right: Predicate<T>): Predicate<T> {
+  const scope = combineTwoScopes(left, right);
+  const leftColumn = isColumnLike(left);
+  const rightColumn = isColumnLike(right);
+  const leftPredicate = leftColumn ? (left.toPredicate() as Predicate<T>) : left;
+  const rightPredicate = rightColumn ? (right.toPredicate() as Predicate<T>) : right;
+
+  if (leftColumn) markTrackedConsumed(left);
+  if (rightColumn) markTrackedConsumed(right);
+  markTrackedConsumed(leftPredicate);
+  markTrackedConsumed(rightPredicate);
+  const trusted = isPredicateTrusted(leftPredicate) && isPredicateTrusted(rightPredicate);
+
+  return createPredicate(
+    { type: "or", predicates: [leftPredicate, rightPredicate] },
+    scope,
+    trusted
+  );
+}
+
+/** Combine predicates with `AND`. With no operands this is the constant true. */
+export function andPredicates<T extends Row>(...values: Predicate<T>[]): Predicate<T> {
+  const scope = mergeTrackedScopes(values);
+  const predicates = values.map((value) => normalizePredicate(value));
+
+  for (const value of values) markTrackedConsumed(value);
+  for (const predicate of predicates) markTrackedConsumed(predicate);
+
+  if (predicates.length === 0) {
+    return createPredicate({ type: "constant", value: true }, scope, true);
+  }
+  const trusted = predicates.every(isPredicateTrusted);
+
+  return createPredicate({ type: "and", predicates }, scope, trusted);
+}
+
+/** Combine predicates with `OR`. With no operands this is the constant false. */
+export function orPredicates<T extends Row>(...values: Predicate<T>[]): Predicate<T> {
+  const scope = mergeTrackedScopes(values);
+  const predicates = values.map((value) => normalizePredicate(value));
+
+  for (const value of values) markTrackedConsumed(value);
+  for (const predicate of predicates) markTrackedConsumed(predicate);
+
+  if (predicates.length === 0) {
+    return createPredicate({ type: "constant", value: false }, scope, true);
+  }
+  const trusted = predicates.every(isPredicateTrusted);
+
+  return createPredicate({ type: "or", predicates }, scope, trusted);
+}
+
+/** Negate a predicate with `NOT`. */
+export function notPredicates<T extends Row>(value: Predicate<T>): Predicate<T> {
+  const scope = mergeTrackedScopes([value]);
+  const predicate = normalizePredicate(value);
+  markTrackedConsumed(value);
+  markTrackedConsumed(predicate);
+  return createPredicate({ type: "not", predicate }, scope, isPredicateTrusted(predicate));
+}
+
 /** Combine predicates with `AND`. */
 export function and<T extends Row>(...predicates: Predicate<T>[]): Predicate<T> {
-  if (predicates.length === 0) {
-    throw new QueryError(Errors.WHERE.INVALID_CONDITIONS, { code: "INVALID_WHERE" });
-  }
-  return createPredicate({ type: "and", predicates });
+  return andPredicates(...predicates);
 }
 
 /** Combine predicates with `OR`. */
 export function or<T extends Row>(...predicates: Predicate<T>[]): Predicate<T> {
-  if (predicates.length === 0) {
-    throw new QueryError(Errors.WHERE.INVALID_CONDITIONS, { code: "INVALID_WHERE" });
-  }
-  return createPredicate({ type: "or", predicates });
+  return orPredicates(...predicates);
 }
 
 /** Negate a predicate with `NOT`. */
 export function not<T extends Row>(predicate: Predicate<T>): Predicate<T> {
-  return createPredicate({ type: "not", predicate });
+  return notPredicates(predicate);
 }
 
 /**
@@ -375,4 +573,9 @@ export function not<T extends Row>(predicate: Predicate<T>): Predicate<T> {
  */
 export function rawPredicate<T extends Row>(fragment: SqlFragment): Predicate<T> {
   return createPredicate({ type: "raw", fragment });
+}
+
+/** @internal Raw predicate used to assemble SQL without entering the guard scope. */
+export function rawPredicateUntracked<T extends Row>(fragment: SqlFragment): Predicate<T> {
+  return new PredicateImpl({ type: "raw", fragment });
 }

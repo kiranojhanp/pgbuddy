@@ -203,8 +203,7 @@ describe("predicates", () => {
   });
 
   test("predicate helpers reject invalid values", () => {
-    expect(() => eq("email", null as unknown as string)).toThrow();
-    expect(() => inArray("email", [])).toThrow();
+    expect(() => inArray("email", null as unknown as string[])).toThrow();
     expect(() => between("id", null as unknown as number, 3)).toThrow();
   });
 

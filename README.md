@@ -27,8 +27,8 @@ const UserSchema = z.object({
 const users = db.table("users", UserSchema);
 
 const { rows, total } = await users
-  .where({ status: "active" })
-  .orderBy([{ column: "created_at", direction: "DESC" }])
+  .where((u) => u.status.eq("active"))
+  .orderByDescending((u) => u.created_at)
   .skip(0)
   .take(25)
   .findManyAndCount();
@@ -37,6 +37,8 @@ const { rows, total } = await users
 `rows` is typed from the schema. `total` is the filtered count from the same round trip. No code generation, no decorators, no separate runtime process.
 
 > [!NOTE]
+> **LINQ-first API.** Filters, sorting, projection, boolean quantifiers, and relation quantifiers use typed callback syntax. Builder-style `where`, `orderBy`, `select`, and relation-filter forms are deprecated. Joins and grouped aggregates keep their existing forms until their callback syntax lands.
+>
 > **Scope: 2.x.** PgBuddy is intentionally narrow. It covers common single-table work, read-only relations, chained joins, grouped aggregates, and execution helpers. Everything outside that surface stays available through `db.sql`.
 
 ## Why PgBuddy?
@@ -83,12 +85,20 @@ const user = await users.create({
 });
 
 // Read — typed filters and results.
-const found = await users.where({ email: "ada@example.com" }).findFirst();
+const found = await users.where((u) => u.email.eq("ada@example.com")).findFirst();
+
+// Project with LINQ-style selectors.
+const summary = await users
+  .where((u) => u.status.eq("active"))
+  .orderByDescending((u) => u.created_at)
+  .select((u) => ({ id: u.id, email: u.email, createdAt: u.created_at }))
+  .take(25)
+  .findMany();
 
 // Page and count — one postgres.js batch, one round trip.
 const { rows, total } = await users
-  .where({ status: "active" })
-  .orderBy([{ column: "created_at", direction: "DESC" }])
+  .where((u) => u.status.eq("active"))
+  .orderByDescending((u) => u.created_at)
   .skip(0)
   .take(25)
   .findManyAndCount();
@@ -135,19 +145,20 @@ Built-in adapters: `zodValidator` (default), `pgbuddy/adapters/valibot`, and `pg
 
 | You want to… | Write |
 | --- | --- |
-| Filter rows | `users.where({ status: "active" }).findMany()` |
-| Compose a predicate | `users.where(or(eq("status", "active"), eq("status", "invited")))` |
-| Search text | `users.where(ilike("name", "%ada%")).findMany()` |
-| Page and count | `.orderBy([...]).skip(0).take(25).findManyAndCount()` |
-| Keyset page | `.orderBy([...]).take(25).findManyInfinite()` |
-| Pick columns | `users.select(["id", "email"]).findMany()` |
+| Filter rows | `users.where((u) => u.status.eq("active")).findMany()` |
+| Compose a predicate | `users.where((u) => u.status.eq("active").or(u.status.eq("invited")))` |
+| Search text | `users.where((u) => u.name.icontains("ada")).findMany()` |
+| Sort | `.orderByDescending((u) => u.created_at)` |
+| Page and count | `.orderByDescending((u) => u.created_at).skip(0).take(25).findManyAndCount()` |
+| Keyset page | `.orderBy((u) => u.id).take(25).findManyInfinite()` |
+| Pick columns | `users.select((u) => ({ id: u.id, email: u.email })).findMany()` |
 | Load relations | `users.include("posts").withCount("posts").findMany()` |
 | Join one table | ``users.innerJoin("posts", PostSchema, sql`...`).findMany()`` |
 | Group and aggregate | ``users.groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) }).findMany()`` |
 | Insert many | `users.createMany(records, { skipDuplicates: true })` |
 | Upsert | `users.upsert({ where: { email }, create, update })` |
-| Update | `users.where({ id }).update({ name })` |
-| Delete | `users.where({ id }).delete()` |
+| Update | `users.where((u) => u.id.eq(id)).update({ name })` |
+| Delete | `users.where((u) => u.id.eq(id)).delete()` |
 | Batch queries | `db.batch([users.findMany(), users.count()])` |
 | Transaction | `db.transaction(async (tx) => { … })` |
 | Raw SQL | `` db.sql`select * from users where id = ${id}` `` |

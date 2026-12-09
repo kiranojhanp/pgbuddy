@@ -1,0 +1,99 @@
+import { z } from "zod";
+import type { PgBuddyClient, Predicate, RowProxy } from "../../src";
+
+const UserSchema = z.object({
+  id: z.number().int(),
+  email: z.string(),
+  status: z.enum(["active", "inactive"]),
+  age: z.number().int(),
+  active: z.boolean(),
+  flag: z.boolean().nullable(),
+  last_login: z.date().nullable(),
+  created_at: z.date(),
+});
+
+type User = z.output<typeof UserSchema>;
+
+declare const db: PgBuddyClient;
+const users = db.table("users", UserSchema);
+
+const q1 = users.where((u) => u.status.eq("active").and(u.age.gte(18)));
+const q2 = users.where((u) => u.email.contains("ada").or(u.email.icontains("ADA")));
+const q3 = users.where((u) => u.id.in([1, 2, 3]));
+const q4 = users.where((u) => u.last_login.isNull());
+const q5 = users.where((u) => u.active.eq(true));
+const q6 = users.where((u) => u.active.eq(false));
+const q7 = users.where((u) => u.active.not());
+const q8 = users.where((u) => u.age.between(18, 65).not());
+const q9 = users.where({ status: "active" });
+const _all = [q1, q2, q3, q4, q5, q6, q7, q8, q9];
+
+const isAdult = (u: RowProxy<User>): Predicate<User> => u.age.gte(18);
+users.where(isAdult);
+
+// Wrong operators and column kinds are rejected.
+// @ts-expect-error - email is text, not ordered
+users.where((u) => u.email.gt(5));
+// @ts-expect-error - age is numeric, not text
+users.where((u) => u.age.contains("1"));
+// @ts-expect-error - last_login is nullable, but id is not
+users.where((u) => u.id.isNull());
+// @ts-expect-error - unknown column
+users.where((u) => u.nope.eq(1));
+// @ts-expect-error - in values must match the column type
+users.where((u) => u.id.in(["one"]));
+// @ts-expect-error - nullable boolean needs .eq(true)
+users.where((u) => u.flag);
+// @ts-expect-error - boolean columns are not bare predicates
+users.where((u) => u.active);
+// @ts-expect-error - || returns a boolean column, not a predicate
+users.where((u) => u.active || u.age.gte(18));
+// @ts-expect-error - nullable date is not a predicate
+users.where((u) => u.last_login);
+// @ts-expect-error - numeric column is not a predicate
+users.where((u) => u.age);
+// @ts-expect-error - callback must return a predicate
+users.where((u) => u.email);
+
+const ordered = users.orderBy((u) => u.age).thenByDescending((u) => u.id);
+const _ordered = ordered;
+
+const selected = users
+  .select((u) => ({ id: u.id, signedUp: u.created_at, isActive: u.active }))
+  .findMany();
+const _selected: Promise<Array<{ id: number; signedUp: Date; isActive: boolean }>> = selected;
+
+const anyResult: Promise<boolean> = users.any((u) => u.age.gte(18));
+const _any = anyResult;
+
+// @ts-expect-error - selectors must return a column, not a computed number
+users.orderBy((u) => u.age + 1);
+// @ts-expect-error - projection values must be columns
+users.select((u) => ({ value: u.age + 1 }));
+
+const PostSchema = z.object({
+  id: z.number().int(),
+  user_id: z.number().int(),
+  published: z.boolean(),
+});
+
+const usersWithPosts = db.table("users", UserSchema, {
+  relations: {
+    posts: {
+      table: "posts",
+      schema: PostSchema,
+      localKey: "id",
+      foreignKey: "user_id",
+      relation: "many",
+    },
+  },
+});
+
+usersWithPosts.where((u) => u.posts.some((p) => p.published.eq(true)));
+usersWithPosts.where((u) => u.posts.none());
+usersWithPosts.where((u) => u.posts.every((p) => p.published.eq(true)));
+
+// @ts-expect-error - comments is not a declared relation
+usersWithPosts.where((u) => u.comments.some());
+// @ts-expect-error - relation predicate must match the related row
+usersWithPosts.where((u) => u.posts.some((p) => p.email.eq("x")));

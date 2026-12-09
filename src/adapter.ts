@@ -2,7 +2,13 @@ import type { Row } from "postgres";
 import { type ZodObject, type ZodRawShape, z } from "zod";
 import type { DeferredQuery } from "./deferred";
 import { Errors, QueryError } from "./errors";
-import type { WhereInput } from "./predicates";
+import {
+  evaluateColumnSelector,
+  evaluateProjectionSelector,
+  evaluateWhere,
+} from "./linq/row-proxy";
+import type { ColumnValue, RowColumn, RowProxy } from "./linq/types";
+import type { Predicate, WhereInput } from "./predicates";
 import type {
   GroupedExprQuery,
   GroupedQuery,
@@ -26,7 +32,12 @@ import type {
   UpdateData,
   UpsertOptions,
 } from "./types";
+import { sqlExpr } from "./types";
 import { type ZodRelations, ZodTable } from "./zod-table";
+
+type AdapterAliasExpressions<T extends Record<string, unknown>> = {
+  [K in keyof T]: SqlExpression<ColumnValue<T[K]>>;
+};
 
 export type ValidationResult<T> = { success: true; data: T } | { success: false; error: string };
 
@@ -274,6 +285,7 @@ export class ValidatedTable<
   private readonly adapter: ValidationAdapter<T, I>;
   private readonly adapterRelations?: R;
   private readonly relationTable?: ZodTable<ZodObject<ZodRawShape>>;
+  private adapterFields?: ReadonlySet<string>;
 
   constructor(table: Table<T, K, I>, adapter: ValidationAdapter<T, I>, adapterRelations?: R) {
     this.table = table;
@@ -322,8 +334,36 @@ export class ValidatedTable<
     );
   }
 
-  select<K2 extends SelectKeys<T>>(fields: K2): ValidatedTable<T, K2, I, R> {
-    return this.wrap(this.table.select(fields));
+  select<TResult extends Record<string, RowColumn<T>>>(
+    selector: (row: RowProxy<T>) => TResult
+  ): ProjectedQuery<T, readonly [], I, AdapterAliasExpressions<TResult>>;
+  /** @deprecated Use select((row) => ({ id: row.id })). */
+  select<K2 extends SelectKeys<T>>(fields: K2): ValidatedTable<T, K2, I, R>;
+  select<K2 extends SelectKeys<T>, TResult extends Record<string, RowColumn<T>>>(
+    input: K2 | ((row: RowProxy<T>) => TResult)
+  ):
+    | ValidatedTable<T, K2, I, R>
+    | ProjectedQuery<T, readonly [], I, AdapterAliasExpressions<TResult>> {
+    if (typeof input === "function") {
+      const aliases = evaluateProjectionSelector(input, this.fields());
+      const sql = this.table.getSql();
+      const columnMap = this.table.getNameOptions().columnMap;
+      const expressions: Record<string, SqlExpression<unknown>> = {};
+      for (const { alias, field } of aliases) {
+        const source = columnMap?.[field] ?? field;
+        expressions[alias] = sqlExpr(sql`${sql(source)}`);
+      }
+
+      const empty = this.wrap(this.table.selectNone() as unknown as Table<T, readonly [], I>);
+      return empty.selectExpr(expressions) as unknown as ProjectedQuery<
+        T,
+        readonly [],
+        I,
+        AdapterAliasExpressions<TResult>
+      >;
+    }
+
+    return this.wrap(this.table.select(input));
   }
 
   omit<K2 extends readonly (keyof T & string)[]>(
@@ -376,8 +416,29 @@ export class ValidatedTable<
     return this.table.leftJoin<Name, J>(name, options);
   }
 
-  where(conditions: WhereInput<T>): ValidatedTable<T, K, I, R> {
-    return this.wrap(this.table.where(conditions));
+  private fields(): ReadonlySet<string> {
+    this.adapterFields ??= new Set(this.adapter.fields);
+    return this.adapterFields;
+  }
+
+  where(predicate: (row: RowProxy<T>) => Predicate<T>): ValidatedTable<T, K, I, R>;
+  /** @deprecated Use where((row) => row.status.eq("active")). */
+  where(conditions: WhereInput<T>): ValidatedTable<T, K, I, R>;
+  where(input: WhereInput<T> | ((row: RowProxy<T>) => Predicate<T>)): ValidatedTable<T, K, I, R> {
+    if (typeof input === "function") {
+      return this.wrap(this.table.where(evaluateWhere(input, this.fields())));
+    }
+
+    return this.wrap(this.table.where(input));
+  }
+
+  async any(predicate?: (row: RowProxy<T>) => Predicate<T>): Promise<boolean> {
+    return predicate ? this.where(predicate).exists() : this.exists();
+  }
+
+  async all(predicate: (row: RowProxy<T>) => Predicate<T>): Promise<boolean> {
+    const evaluated = evaluateWhere(predicate, this.fields());
+    return this.table.allWhere(evaluated);
   }
 
   whereExpr(expression: SqlExpression<boolean>): ValidatedTable<T, K, I, R> {
@@ -399,8 +460,30 @@ export class ValidatedTable<
     return this.wrap(this.table.whereUnique(where));
   }
 
-  orderBy(spec: SortSpec<T>[]): ValidatedTable<T, K, I, R> {
-    return this.wrap(this.table.orderBy(spec));
+  orderBy(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R>;
+  /** @deprecated Use orderBy((row) => row.column). */
+  orderBy(spec: SortSpec<T>[]): ValidatedTable<T, K, I, R>;
+  orderBy(input: SortSpec<T>[] | ((row: RowProxy<T>) => RowColumn<T>)): ValidatedTable<T, K, I, R> {
+    if (typeof input === "function") {
+      const column = evaluateColumnSelector(input, this.fields());
+      return this.wrap(this.table.orderBy([{ column, direction: "ASC" }]));
+    }
+    return this.wrap(this.table.orderBy(input));
+  }
+
+  orderByDescending(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R> {
+    const column = evaluateColumnSelector(selector, this.fields());
+    return this.wrap(this.table.orderBy([{ column, direction: "DESC" }]));
+  }
+
+  thenBy(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R> {
+    const column = evaluateColumnSelector(selector, this.fields());
+    return this.wrap(this.table.appendOrderBy({ column, direction: "ASC" }));
+  }
+
+  thenByDescending(selector: (row: RowProxy<T>) => RowColumn<T>): ValidatedTable<T, K, I, R> {
+    const column = evaluateColumnSelector(selector, this.fields());
+    return this.wrap(this.table.appendOrderBy({ column, direction: "DESC" }));
   }
 
   orderByRaw(fragment: SqlFragment): ValidatedTable<T, K, I, R> {

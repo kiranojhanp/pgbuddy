@@ -2,7 +2,7 @@ import type { Row, Sql } from "postgres";
 import { type DeferredQuery, deferredQuery } from "./deferred";
 import { Errors, QueryError } from "./errors";
 import { isSqlParam } from "./params";
-import { gt, isPredicate, lt, rawPredicate, type WhereInput } from "./predicates";
+import { gt, isPredicate, lt, type Predicate, rawPredicate, type WhereInput } from "./predicates";
 import type {
   AggregateOptions,
   AggregateResult,
@@ -25,7 +25,9 @@ import type {
 } from "./types";
 
 import {
+  buildPredicateFragment,
   buildSelect,
+  buildWhereExpression,
   buildWhereInputs,
   chunkRecords,
   createLimitFragment,
@@ -684,6 +686,7 @@ export class JoinQuery<
 type TableState<T extends Row> = {
   whereInputs?: readonly WhereInput<T>[];
   selectedFields?: SelectKeys<T>;
+  emptySelection?: boolean;
   skipValue?: number;
   takeValue?: number;
   orderByValue?: SortSpec<T>[];
@@ -787,6 +790,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   private tableName: string;
   private whereInputs: WhereInput<T>[];
   private selectedFields: K;
+  private emptySelection: boolean;
   private skipValue?: number;
   private takeValue?: number;
   private orderByValue?: SortSpec<T>[];
@@ -819,6 +823,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     this.whereInputs = trusted
       ? ((state?.whereInputs ?? []) as WhereInput<T>[])
       : copyWhereInputs(state?.whereInputs);
+    this.emptySelection = Boolean(state?.emptySelection);
     this.selectedFields = (trusted ? selected : [...selected]) as unknown as K;
     this.skipValue = state?.skipValue;
     this.takeValue = state?.takeValue;
@@ -999,6 +1004,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     return new Table<T, K, I>(this.sql, this.tableName, {
       whereInputs: this.whereInputs,
       selectedFields: this.selectedFields,
+      emptySelection: this.emptySelection,
       skipValue: this.skipValue,
       takeValue: this.takeValue,
       orderByValue: this.orderByValue,
@@ -1061,10 +1067,41 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
    * // Result type will be { id: number; email: string }[]
    * ```
    */
+  /** @internal Select only computed expressions, with no base table columns. */
+  selectNone(): Table<T, readonly [], I> {
+    return new Table<T, readonly [], I>(this.sql, this.tableName, {
+      whereInputs: this.whereInputs,
+      selectedFields: [],
+      emptySelection: true,
+      trusted: true,
+      skipValue: this.skipValue,
+      takeValue: this.takeValue,
+      orderByValue: this.orderByValue,
+      orderByRawValue: this.orderByRawValue,
+      columns: this.columns,
+      lockValue: this.lockValue,
+      distinctValue: this.distinctValue,
+      distinctOnValue: this.distinctOnValue,
+      distinctOnExprValue: this.distinctOnExprValue,
+      cursorValue: this.cursorValue,
+      strictNames: this.strictNames,
+      allowSchema: this.allowSchema,
+      allowedColumns: this.allowedColumns,
+      columnMap: this.columnMap,
+      columnCodecs: this.columnCodecs,
+      maxTake: this.maxTake,
+      maxSkip: this.maxSkip,
+      uniqueKeys: this.uniqueKeys,
+      uniqueWhere: this.uniqueWhere,
+      defaultTake: this.defaultTake,
+    });
+  }
+
   select<K2 extends SelectKeys<T>>(fields: K2): Table<T, K2, I> {
     return new Table<T, K2, I>(this.sql, this.tableName, {
       whereInputs: this.whereInputs,
       selectedFields: [...fields] as K2,
+      emptySelection: false,
       trusted: true,
       skipValue: this.skipValue,
       takeValue: this.takeValue,
@@ -1273,6 +1310,16 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     return this.clone({ orderByValue: spec.map((entry) => ({ ...entry })) });
   }
 
+  /** Append a secondary sort specification. Requires an existing orderBy. */
+  appendOrderBy(spec: SortSpec<T>): Table<T, K, I> {
+    if (!this.orderByValue?.length) {
+      throw new QueryError(Errors.WHERE.INVALID_SORT, { code: "INVALID_SORT" });
+    }
+    return this.clone({
+      orderByValue: [...this.orderByValue, { ...spec }],
+    });
+  }
+
   /**
    * Raw ORDER BY expression for things the column/direction model cannot
    * express (functions, NULLS ordering, relevance). Replaces `orderBy`.
@@ -1325,6 +1372,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       {
         whereInputs: this.whereInputs,
         selectedFields: remaining as unknown as SelectKeys<T>,
+        emptySelection: false,
         trusted: true,
         skipValue: this.skipValue,
         takeValue: this.takeValue,
@@ -1945,6 +1993,25 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
         `;
 
     return Boolean(result[0]?.exists);
+  }
+
+  /** True when no row in the current query fails the predicate (SQL null fails). */
+  async allWhere(predicate: Predicate<T>): Promise<boolean> {
+    const options = this.nameOptions();
+    const where = buildWhereExpression(this.sql, this.whereInputs, options);
+    const predicateFragment = buildPredicateFragment(this.sql, predicate, options);
+    const condition = where
+      ? this.sql`WHERE ${where} AND (${predicateFragment}) IS NOT TRUE`
+      : this.sql`WHERE (${predicateFragment}) IS NOT TRUE`;
+
+    const result = await this.sql<[{ result: boolean }]>`
+      SELECT NOT EXISTS(
+        SELECT 1 FROM ${this.sql(this.tableName)}
+        ${condition}
+      ) AS result
+    `;
+
+    return Boolean(result[0]?.result);
   }
 
   /**
@@ -2671,31 +2738,33 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     qualifier?: string
   ): SqlFragment {
     const selected = this.selectedFields as readonly string[];
-    const wildcard = selected.length === 0 || selected[0] === "*";
+    const wildcard = !this.emptySelection && (selected.length === 0 || selected[0] === "*");
 
     if (wildcard && this.columnMap && Object.keys(this.columnMap).length > 0) {
       throw new QueryError(Errors.SELECT.INVALID_COLUMNS("*"), { code: "INVALID_COLUMNS" });
     }
 
-    const base = wildcard
-      ? qualifier
-        ? this.sql`${this.sql(qualifier)}.*`
-        : this.sql`*`
-      : selected.reduce((acc, field, index) => {
-          buildSelect(this.sql, [field] as never, {
-            strictNames: this.strictNames,
-            allowSchema: this.allowSchema,
-          });
-          const column = this.resolveColumn(field);
-          const source = qualifier
-            ? this.sql`${this.sql(qualifier)}.${this.sql(column)}`
-            : this.sql`${this.sql(column)}`;
-          const part =
-            column === field && !qualifier
-              ? this.sql`${this.sql(field)}`
-              : this.sql`${source} AS ${this.sql(field)}`;
-          return index === 0 ? part : this.sql`${acc}, ${part}`;
-        }, this.sql``);
+    const base = this.emptySelection
+      ? this.sql``
+      : wildcard
+        ? qualifier
+          ? this.sql`${this.sql(qualifier)}.*`
+          : this.sql`*`
+        : selected.reduce((acc, field, index) => {
+            buildSelect(this.sql, [field] as never, {
+              strictNames: this.strictNames,
+              allowSchema: this.allowSchema,
+            });
+            const column = this.resolveColumn(field);
+            const source = qualifier
+              ? this.sql`${this.sql(qualifier)}.${this.sql(column)}`
+              : this.sql`${this.sql(column)}`;
+            const part =
+              column === field && !qualifier
+                ? this.sql`${this.sql(field)}`
+                : this.sql`${source} AS ${this.sql(field)}`;
+            return index === 0 ? part : this.sql`${acc}, ${part}`;
+          }, this.sql``);
 
     const entries = Object.entries(computed ?? {});
     if (entries.length === 0) return base;
@@ -2713,6 +2782,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       return index === 0 ? part : this.sql`${acc}, ${part}`;
     }, this.sql``);
 
+    if (this.emptySelection) return expressions;
     return this.sql`${base}, ${expressions}`;
   }
 

@@ -135,6 +135,19 @@ export {
   isUniqueViolation,
   PostgresErrorCodes,
 } from "./database-errors";
+export type {
+  ArrayColumn,
+  BoolColumn,
+  Column,
+  ColumnFor,
+  ColumnValue,
+  JsonColumn,
+  NullableColumn,
+  OrderedColumn,
+  RowColumn,
+  RowProxy,
+  TextColumn,
+} from "./linq/types";
 export type { Predicate, WhereInput } from "./predicates";
 export {
   and,
@@ -147,6 +160,7 @@ export {
   eq,
   gt,
   gte,
+  icontains,
   ilike,
   inArray,
   isNotNull,
@@ -179,7 +193,10 @@ export type {
 export type {
   IncludedRelations,
   RelationAggregate,
+  RelationFilterProxy,
+  RelationRowOf,
   RowFromSchema,
+  WhereRow,
   WithRelations,
   ZodRelationConfig,
   ZodRelations,

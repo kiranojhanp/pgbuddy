@@ -147,7 +147,7 @@ describe("limits, counts, and transactions", () => {
     }
 
     try {
-      inArray("email", []);
+      inArray("email", null as unknown as string[]);
       throw new Error("expected an error");
     } catch (error) {
       expect((error as QueryError).code).toBe("INVALID_WHERE");

@@ -73,7 +73,15 @@ export const Errors = {
     INVALID_CONDITIONS: "Invalid where conditions",
     INVALID_FIELD: (field: string) => `Invalid field: ${safeName(field)}`,
     INVALID_IN: (field: string) => `Invalid IN values: ${safeName(field)}`,
+    INVALID_IN_NULL: (field: string) =>
+      `IN values must not contain null for ${safeName(field)}; use isNull()/isNotNull()`,
     INVALID_LIKE: (field: string) => `LIKE/ILIKE requires string: ${safeName(field)}`,
+    INVALID_COLUMN_USE: "Column references must be used with a predicate method",
+    INVALID_CALLBACK: "where callback must return a predicate or a boolean column",
+    ASYNC_CALLBACK: "where callback must be synchronous",
+    UNUSED_PREDICATE:
+      "A where condition was created but never used. Did you write && or || instead of .and() or .or()?",
+    SCOPE_MISMATCH: "Predicate belongs to a different where callback",
     INVALID_COMPARISON: (field: string, op: string) =>
       `Invalid value for ${safeName(op)}: ${safeName(field)}`,
     INVALID_SORT: "Sort must be ASC/DESC",

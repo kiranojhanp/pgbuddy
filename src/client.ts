@@ -668,7 +668,7 @@ export class PgBuddyClient {
     tableName: string,
     schema: unknown,
     options?: PgBuddyClientOptions & { adapterRelations?: AdapterRelations }
-  ): ZodTable<ZodObject<ZodRawShape>> | ValidatedTable<Row, ["*"], Row, AdapterRelations> {
+  ): unknown {
     if (this.adapter !== zodValidator) {
       if (options?.relations) {
         throw new TableError("Relations require the Zod adapter");

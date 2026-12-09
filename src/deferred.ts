@@ -43,9 +43,13 @@ export function deferredQuery<T>(
       if (consumed) return;
       consumed = true;
       try {
-        Promise.resolve(getPending())
-          .then((rows) => resolveRows(rows))
-          .then(resolve, reject);
+        getPending().then((rows) => {
+          try {
+            resolve(resolveRows(rows));
+          } catch (error) {
+            reject(error);
+          }
+        }, reject);
       } catch (error) {
         reject(error);
       }
