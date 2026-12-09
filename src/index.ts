@@ -178,6 +178,7 @@ export type {
 export type {
   AndPredicate,
   AnyPredicate,
+  MixedPredicateError,
   OrPredicate,
   Predicate,
   WhereInput,
