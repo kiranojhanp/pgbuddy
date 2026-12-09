@@ -5,6 +5,50 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-09
+
+### Changed
+- **Breaking:** the query surface is callback-only. The object/array `where`,
+  `SortSpec[]` `orderBy`, column-list `select`, `groupBy(columns, aggregates)`,
+  and options-object `aggregate` forms were removed.
+- **Breaking:** write-side column-list `RETURNING` projections were removed;
+  writes return full rows.
+- **Breaking:** relation aliases `some`/`every` and the
+  `whereRelated`/`whereMissing`/`whereEvery` methods were removed in favor of
+  `where((row) => row.relation.any/none/all(...))`.
+- **Breaking:** string/schema joins, `andJoin`/`orJoin`, pre-select grouped
+  `having`/`orderBy`, and the `orderByDescending`/`thenBy`/`thenByDescending`
+  aliases were removed.
+- **Breaking:** `aggregate` now takes a projection callback:
+  `aggregate((a) => ({ count: a.count() }))`.
+- `count()` and `countDistinct()` cast to `int8` and reject values above
+  `Number.MAX_SAFE_INTEGER`.
+- `sum()` returns `string`; `sumInt()` returns `bigint` for integer/bigint
+  schemas. Grouped `sumInt()` follows source-column nullability; whole-table
+  `sumInt()` is always nullable.
+
+### Added
+- Typed callback filters, `orderBy` selector arrays with
+  `.asc()`/`.desc()`/`.nullsFirst()`/`.nullsLast()`, selector `select`, and
+  `whereIf`.
+- `isTrue()` / `isFalse()` boolean column predicates.
+- Relation `any()` / `none()` / `all()` quantifiers.
+- Table-object joins with destructured scopes, aliases/self-joins,
+  `inner`/`left`/`right`/`full` modes, joined-scope `where`/`orderBy`/`select`,
+  and standalone `joinSql`.
+- Select-first grouping with composite keys, projected `having`/`orderBy`,
+  `countBig()`/`countDistinct()`/`sumInt()`, and aggregate ordering.
+- Whole-table aggregate projections with typed nullable results.
+- `MixedPredicateError` for mixed row/join `and()`/`or()` calls.
+- A refreshed benchmark suite comparing callbacks, raw postgres.js, Drizzle,
+  and Kysely.
+
+### Documentation
+- Rewrote the README around typed callbacks, a cheat sheet, and focused links.
+- Added null/empty semantics, reuse, and misuse-guard documentation.
+- Updated guides, recipes, API reference, kitchen sink, benchmark notes, and
+  `llms.txt` to the callback-only surface.
+
 ## [2.0.0] - 2026-11-26
 
 ### Changed
