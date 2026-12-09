@@ -427,11 +427,11 @@ const safeUsers = await users.omit(["password_hash"]).findMany();
 #### where(predicate)
 
 ```typescript
-where(predicate: (row: RowProxy<T>) => AnyPredicate<T>)
+where(predicate: (row: WhereRow<T, R>) => AnyPredicate<T>)
 
 whereIf<V>(
   value: V | undefined,
-  predicate: (row: RowProxy<T>, value: V) => AnyPredicate<T>
+  predicate: (row: WhereRow<T, R>, value: V) => AnyPredicate<T>
 )
 ```
 
@@ -731,7 +731,7 @@ Returns `true` when at least one record matches.
 #### any(predicate?)
 
 ```typescript
-any(predicate?: (row: RowProxy<T>) => AnyPredicate<T>): Promise<boolean>
+any(predicate?: (row: WhereRow<T, R>) => AnyPredicate<T>): Promise<boolean>
 ```
 
 LINQ-style existence check. `any(predicate)` is shorthand for
@@ -740,7 +740,7 @@ LINQ-style existence check. `any(predicate)` is shorthand for
 #### all(predicate)
 
 ```typescript
-all(predicate: (row: RowProxy<T>) => AnyPredicate<T>): Promise<boolean>
+all(predicate: (row: WhereRow<T, R>) => AnyPredicate<T>): Promise<boolean>
 ```
 
 True when every row satisfies the predicate, and true on zero rows. SQL `NULL`
