@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PgBuddyClient, Predicate, RowProxy } from "../../src";
+import { and, type PgBuddyClient, type Predicate, type RowProxy } from "../../src";
 
 const UserSchema = z.object({
   id: z.number().int(),
@@ -108,7 +108,7 @@ const posts = db.table("posts", PostSchema);
 
 usersWithPosts.innerJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id));
 usersWithPosts.innerJoin(posts.as("posts"), ({ users, posts }) =>
-  users.active.isTrue().and(posts.published.isFalse())
+  and(users.active.isTrue(), posts.published.isFalse())
 );
 const joined = usersWithPosts
   .leftJoin(posts.as("posts"), ({ users, posts }) => users.id.eq(posts.user_id))
@@ -140,8 +140,8 @@ const _fullPost: z.output<typeof PostSchema> | null = fullRow.posts;
 
 const groupedStatus = users
   .groupBy((u) => u.status)
-  .having((g) => g.count().gt(1))
   .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
+  .having((r) => r.count.gt(1))
   .findMany();
 const _groupedStatus: Promise<Array<{ status: string; count: number; totalAge: string | bigint }>> =
   groupedStatus;
@@ -186,12 +186,13 @@ const groupedProjected = users
     status: g.key,
     count: g.count(),
     totalAge: g.sum((u) => u.age),
+    totalAgeInt: g.sumInt((u) => u.age),
   }))
   .having((r) => r.count.gt(1))
-  .orderBy((r) => [r.totalAge.desc(), r.status.asc()])
+  .orderBy((r) => [r.totalAgeInt.desc(), r.status.asc()])
   .findMany();
 const _groupedProjected: Promise<
-  Array<{ status: string; count: number; totalAge: string | bigint }>
+  Array<{ status: string; count: number; totalAge: string; totalAgeInt: bigint }>
 > = groupedProjected;
 
 const groupedForHaving = users
@@ -200,9 +201,23 @@ const groupedForHaving = users
 // @ts-expect-error - HAVING needs an aggregate or selected key
 groupedForHaving.having((r) => r.missing.gt(1));
 
+// @ts-expect-error - sumInt only accepts numeric columns
+users.groupBy((u) => u.status).select((g) => ({ total: g.sumInt((u) => u.email) }));
+
 const bareJoin = users.innerJoin(posts, ({ users, posts }) => users.id.eq(posts.user_id));
 const _bareJoin = bareJoin;
 
 import type { TableNameOf } from "../../src/zod-table";
 
 const _usersName: TableNameOf<ReturnType<typeof users.getSchema>> = "users";
+
+// The same schema on another table name gets its own scope key.
+const accounts = db.table("accounts", UserSchema);
+const crossNamed = accounts.innerJoin(posts, ({ accounts, posts }) =>
+  accounts.id.eq(posts.user_id)
+);
+const _crossNamed = crossNamed;
+
+// The table-name brand is type-only and must not leak into row keys.
+type UserSymbolKeys = Extract<keyof User, symbol>;
+const _noBrandLeak: UserSymbolKeys extends never ? true : false = true;

@@ -1,5 +1,6 @@
 import type { Row } from "postgres";
 import { Errors, QueryError } from "./errors";
+import { isJoinExpr, type JoinExpr } from "./linq/join";
 import {
   currentScope,
   markTrackedConsumed,
@@ -640,13 +641,29 @@ export function notPredicates<T extends Row>(value: AnyPredicate<T>): Predicate<
 }
 
 /** Combine predicates with `AND`. */
-export function and<T extends Row>(...predicates: AnyPredicate<T>[]): AndPredicate<T> {
-  return andPredicates(...predicates);
+export function and<T extends Row>(...predicates: AnyPredicate<T>[]): AndPredicate<T>;
+/** Combine join expressions with `AND`. */
+export function and(...expressions: JoinExpr[]): JoinExpr;
+export function and<T extends Row>(
+  ...values: AnyPredicate<T>[] | JoinExpr[]
+): AndPredicate<T> | JoinExpr {
+  if (values.length > 0 && values.every(isJoinExpr)) {
+    return (values as JoinExpr[]).reduce((left, right) => left.and(right));
+  }
+  return andPredicates(...(values as AnyPredicate<T>[]));
 }
 
 /** Combine predicates with `OR`. */
-export function or<T extends Row>(...predicates: AnyPredicate<T>[]): OrPredicate<T> {
-  return orPredicates(...predicates);
+export function or<T extends Row>(...predicates: AnyPredicate<T>[]): OrPredicate<T>;
+/** Combine join expressions with `OR`. */
+export function or(...expressions: JoinExpr[]): JoinExpr;
+export function or<T extends Row>(
+  ...values: AnyPredicate<T>[] | JoinExpr[]
+): OrPredicate<T> | JoinExpr {
+  if (values.length > 0 && values.every(isJoinExpr)) {
+    return (values as JoinExpr[]).reduce((left, right) => left.or(right));
+  }
+  return orPredicates(...(values as AnyPredicate<T>[]));
 }
 
 /** Negate a predicate with `NOT`. */

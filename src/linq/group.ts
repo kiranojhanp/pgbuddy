@@ -1,7 +1,7 @@
 import type { Row, Sql } from "postgres";
 import type { Table } from "../table";
 import type { SelectKeys, SqlExpression, SqlFragment } from "../types";
-import type { ColumnValue, RowColumn, RowProxy } from "./types";
+import type { RowColumn, RowProxy } from "./types";
 
 const GROUP_KEY = Symbol("pgbuddy.groupKey");
 const AGGREGATE = Symbol("pgbuddy.aggregate");
@@ -59,21 +59,32 @@ export interface GroupKeyRef {
 
 export type AggregateSortInput = Aggregate<unknown> | AggregateSort;
 
+type NumericColumn<T extends Row> = {
+  [K in keyof T]-?: NonNullable<T[K]> extends number | bigint ? RowProxy<T>[K] : never;
+}[keyof T];
+
 export interface GroupProxy<T extends Row, K> {
   readonly key: K;
   count(): Aggregate<number>;
   countBig(): Aggregate<bigint>;
   countDistinct(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<number>;
-  sum<C extends RowColumn<T>>(selector: (row: RowProxy<T>) => C): Aggregate<SumValue<C>>;
+  sum(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<string>;
+  /** Sum an integer or bigint column as `bigint`. Runtime-validated. */
+  sumInt(selector: (row: RowProxy<T>) => NumericColumn<T>): Aggregate<bigint>;
   avg(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<string>;
   min<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
   max<V>(selector: (row: RowProxy<T>) => RowColumn<T>): Aggregate<V>;
 }
 
-type SumValue<C> =
-  ColumnValue<C> extends bigint ? bigint : ColumnValue<C> extends number ? string | bigint : string;
-
-type AggregateKind = "count" | "countBig" | "countDistinct" | "sum" | "avg" | "min" | "max";
+type AggregateKind =
+  | "count"
+  | "countBig"
+  | "countDistinct"
+  | "sum"
+  | "sumInt"
+  | "avg"
+  | "min"
+  | "max";
 
 export type GroupState = {
   expressions: Record<string, SqlExpression<unknown>>;
@@ -212,14 +223,19 @@ const makeAggregate = <V>(
       expression = { fragment: sql`COUNT(DISTINCT ${sql(field as string)})::int8` };
       decoder = parseCount;
       break;
-    case "sum": {
+    case "sum":
+      expression = { fragment: sql`SUM(${sql(field as string)})` };
+      decoder = (value) => (value == null ? null : String(value));
+      break;
+    case "sumInt": {
       const type = field ? (state.columnType?.(field) ?? "other") : "other";
-      if (type === "int" || type === "bigint") {
-        expression = { fragment: sql`SUM(${sql(field as string)})::int8` };
-        decoder = parseBigInt;
-      } else {
-        expression = { fragment: sql`SUM(${sql(field as string)})` };
+      if (type !== "int" && type !== "bigint") {
+        throw new Error("sumInt() requires an integer or bigint column");
       }
+      // No ::int8 cast: PostgreSQL returns bigint for int sums and numeric for
+      // bigint sums. BigInt() handles both integral representations.
+      expression = { fragment: sql`SUM(${sql(field as string)})` };
+      decoder = parseBigInt;
       break;
     }
     case "avg":
@@ -278,6 +294,13 @@ const makeGroupProxy = <T extends Row, K>(
   sum: (selector) =>
     makeAggregate(
       "sum",
+      fieldFromSelector(selector, fields, createRowProxy, columnMap),
+      state,
+      sql
+    ),
+  sumInt: (selector) =>
+    makeAggregate(
+      "sumInt",
       fieldFromSelector(selector, fields, createRowProxy, columnMap),
       state,
       sql
@@ -402,28 +425,33 @@ export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
   }
 
   orderBy(
-    selector: (r: GroupResultProxy<Shape>) => AggregateSort | readonly AggregateSort[]
+    selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
   ): LinqGroupedResult<T, Result, Shape> {
     return this.withOrder(selector, false);
   }
 
   orderByDescending(
-    selector: (r: GroupResultProxy<Shape>) => AggregateSort | readonly AggregateSort[]
+    selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
   ): LinqGroupedResult<T, Result, Shape> {
     return this.withOrder(selector, true);
   }
 
   private withOrder(
-    selector: (r: GroupResultProxy<Shape>) => AggregateSort | readonly AggregateSort[],
+    selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[],
     descending: boolean
   ): LinqGroupedResult<T, Result, Shape> {
     const proxy = makeResultProxy<Shape>(this.specs);
     const value = selector(proxy);
     const entries = (Array.isArray(value) ? value : [value]).map((entry) => {
-      if (!isAggregateSort(entry)) {
+      const sort = isAggregate(entry)
+        ? makeSort(entry.alias, descending ? "DESC" : "ASC")
+        : isAggregateSort(entry)
+          ? entry
+          : undefined;
+      if (!sort) {
         throw new Error("Group ORDER BY must use an aggregate or key sort term");
       }
-      return descending ? makeSort(entry.alias, "DESC", entry.nulls) : entry;
+      return descending ? makeSort(sort.alias, "DESC", sort.nulls) : sort;
     });
     return new LinqGroupedResult(
       this.table,
@@ -491,6 +519,7 @@ export class LinqGroupedQuery<T extends Row, K> {
     );
   }
 
+  /** @deprecated Select first, then call having() on the projected result. */
   having(predicate: (g: GroupProxy<T, K>) => HavingExpr): LinqGroupedQuery<T, K> {
     const sql = this.table.getSql();
     const proxy = makeGroupProxy(
@@ -504,6 +533,7 @@ export class LinqGroupedQuery<T extends Row, K> {
     return this.nextQuery(predicate(proxy), this.order);
   }
 
+  /** @deprecated Select first, then call orderBy() on the projected result. */
   orderBy(
     selector: (g: GroupProxy<T, K>) => AggregateSortInput | readonly AggregateSortInput[]
   ): LinqGroupedQuery<T, K> {
@@ -526,6 +556,7 @@ export class LinqGroupedQuery<T extends Row, K> {
     return this.nextQuery(this.havingExpr, [...this.order, ...entries]);
   }
 
+  /** @deprecated Select first, then call orderByDescending() on the projected result. */
   orderByDescending(
     selector: (g: GroupProxy<T, K>) => AggregateSortInput | readonly AggregateSortInput[]
   ): LinqGroupedQuery<T, K> {

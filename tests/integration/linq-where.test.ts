@@ -1,6 +1,6 @@
 import type { Sql } from "postgres";
 import { z } from "zod";
-import { and, andJoin, eq, joinSql, or, PgBuddyClient, QueryError, type RowProxy } from "../../src";
+import { and, eq, joinSql, or, PgBuddyClient, QueryError, type RowProxy } from "../../src";
 import { startPglite } from "../helpers/pglite";
 
 const UserSchema = z.object({
@@ -293,25 +293,30 @@ describe("LINQ-style where", () => {
   test("supports grouping and aggregates", async () => {
     const grouped = await users()
       .groupBy((u) => u.status)
-      .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
+      .select((g) => ({
+        status: g.key,
+        count: g.count(),
+        totalAge: g.sum((u) => u.age),
+        totalAgeInt: g.sumInt((u) => u.age),
+      }))
       .findMany();
 
     expect(grouped).toEqual([
-      { status: "active", count: 3, totalAge: 87n },
-      { status: "inactive", count: 1, totalAge: 45n },
+      { status: "active", count: 3, totalAge: "87", totalAgeInt: 87n },
+      { status: "inactive", count: 1, totalAge: "45", totalAgeInt: 45n },
     ]);
 
     const filtered = await users()
       .groupBy((u) => u.status)
-      .having((g) => g.count().gt(1))
       .select((g) => ({ status: g.key, count: g.count() }))
+      .having((r) => r.count.gt(1))
       .findMany();
     expect(filtered).toEqual([{ status: "active", count: 3 }]);
 
     const ordered = await users()
       .groupBy((u) => u.status)
-      .orderByDescending((g) => g.count())
       .select((g) => ({ status: g.key, count: g.count() }))
+      .orderByDescending((r) => r.count)
       .findMany();
     expect(ordered.map((row) => row.status)).toEqual(["active", "inactive"]);
 
@@ -323,11 +328,16 @@ describe("LINQ-style where", () => {
 
     const projected = await users()
       .groupBy((u) => u.status)
-      .select((g) => ({ status: g.key, count: g.count(), totalAge: g.sum((u) => u.age) }))
+      .select((g) => ({
+        status: g.key,
+        count: g.count(),
+        totalAge: g.sum((u) => u.age),
+        totalAgeInt: g.sumInt((u) => u.age),
+      }))
       .having((r) => r.count.gt(1))
-      .orderBy((r) => r.totalAge.desc())
+      .orderBy((r) => r.totalAgeInt.desc())
       .findMany();
-    expect(projected).toEqual([{ status: "active", count: 3, totalAge: 87n }]);
+    expect(projected).toEqual([{ status: "active", count: 3, totalAge: "87", totalAgeInt: 87n }]);
   });
 
   test("supports table-object joins", async () => {
@@ -341,7 +351,7 @@ describe("LINQ-style where", () => {
 
     const aliased = await users()
       .innerJoin(posts().as("p"), ({ linq_users, p }) =>
-        andJoin(linq_users.id.eq(p.user_id), p.published.isTrue())
+        and(linq_users.id.eq(p.user_id), p.published.isTrue())
       )
       .where(({ linq_users }) => linq_users.email.eq("ada@example.com"))
       .findMany();

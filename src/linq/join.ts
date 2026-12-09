@@ -82,7 +82,7 @@ const makeExpr = (compile: (sql: Sql<Record<string, unknown>>) => SqlFragment): 
   return expr;
 };
 
-const isJoinExpr = (value: unknown): value is JoinExpr =>
+export const isJoinExpr = (value: unknown): value is JoinExpr =>
   typeof value === "object" &&
   value !== null &&
   (value as { [JOIN_EXPR]?: unknown })[JOIN_EXPR] === true;
@@ -193,11 +193,13 @@ export function joinSql(strings: TemplateStringsArray, ...values: unknown[]): Jo
   });
 }
 
+/** @deprecated Use and(...) from the main entry point. */
 export function andJoin(...expressions: JoinExpr[]): JoinExpr {
   if (expressions.length === 0) return makeExpr((sql) => sql`TRUE`);
   return expressions.reduce((left, right) => left.and(right));
 }
 
+/** @deprecated Use or(...) from the main entry point. */
 export function orJoin(...expressions: JoinExpr[]): JoinExpr {
   if (expressions.length === 0) return makeExpr((sql) => sql`FALSE`);
   return expressions.reduce((left, right) => left.or(right));
