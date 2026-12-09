@@ -26,7 +26,7 @@ import { PostgresJSDialect } from "kysely-postgres-js";
 import { Bench } from "tinybench";
 import postgres from "postgres";
 import { z } from "zod";
-import { PgBuddyClient, gte } from "../src";
+import { PgBuddyClient } from "../src";
 import { getAvailablePort } from "../tests/helpers/pglite";
 
 const BENCH_ROWS = clampInteger(Number(process.env.BENCH_ROWS ?? 20_000), 100, 1_000_000);
@@ -188,18 +188,10 @@ async function main() {
       LIMIT ${PAGE_SIZE}
     `;
 
-    const currentQuery = () =>
-      currentUsers
-        .where({ status: ACTIVE_STATUS })
-        .where(gte("age", MIN_AGE))
-        .orderBy([{ column: "created_at", direction: "DESC" }])
-        .take(PAGE_SIZE)
-        .findMany();
-
     const callbackQuery = () =>
       currentUsers
         .where((u) => u.status.eq(ACTIVE_STATUS).and(u.age.gte(MIN_AGE)))
-        .orderBy([{ column: "created_at", direction: "DESC" }])
+        .orderBy((u) => u.created_at.desc())
         .take(PAGE_SIZE)
         .findMany();
 
@@ -226,16 +218,14 @@ async function main() {
         .limit(PAGE_SIZE)
         .execute();
 
-    const [rawRows, currentRows, callbackRows, drizzleRows, kyselyRows] = [
+    const [rawRows, callbackRows, drizzleRows, kyselyRows] = [
       await rawQuery(),
-      await currentQuery(),
       await callbackQuery(),
       await drizzleQuery(),
       await kyselyQuery(),
     ];
 
     const rawIds = ids(rawRows);
-    assertSameIds("current PgBuddy", rawIds, ids(currentRows));
     assertSameIds("PgBuddy callbacks", rawIds, ids(callbackRows));
     assertSameIds("Drizzle", rawIds, ids(drizzleRows));
     assertSameIds("Kysely", rawIds, ids(kyselyRows));
@@ -247,7 +237,6 @@ async function main() {
 
     const tasks = [
       { name: "raw postgres.js", fn: rawQuery },
-      { name: "pgbuddy", fn: currentQuery },
       { name: "pgbuddy callbacks", fn: callbackQuery },
       { name: "drizzle orm", fn: drizzleQuery },
       { name: "kysely", fn: kyselyQuery },

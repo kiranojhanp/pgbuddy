@@ -1,11 +1,10 @@
 # Benchmark: raw postgres.js vs PgBuddy vs Drizzle and Kysely
 
 `compare-query.ts` measures the same filtered page query through raw
-[`postgres.js`](https://github.com/porsager/postgres), the current PgBuddy
-builder API, the PgBuddy callback API, [Drizzle ORM](https://orm.drizzle.team/),
-and [Kysely](https://kysely.dev/).
+[`postgres.js`](https://github.com/porsager/postgres), the PgBuddy callback API,
+[Drizzle ORM](https://orm.drizzle.team/), and [Kysely](https://kysely.dev/).
 
-The goal is not to benchmark PostgreSQL. It is to compare the builder and ORM
+The goal is not to benchmark PostgreSQL. It is to compare the query-layer and ORM
 overhead each library adds on top of the connection and SQL execution path.
 
 Kysely is a type-safe query builder rather than a full ORM, but it is included
@@ -75,25 +74,23 @@ PGlite, 20,000 rows, eight alternating-order rounds at 2 seconds per task with
 
 | Implementation | Median latency | Median throughput |
 | --- | ---: | ---: |
-| Raw postgres.js | 475,916 ns (0.476 ms) | 2,101 ops/s |
-| PgBuddy | 499,584 ns (0.500 ms) | 2,002 ops/s |
-| PgBuddy callbacks | 495,188 ns (0.495 ms) | 2,019 ops/s |
-| Kysely | 503,198 ns (0.503 ms) | 1,987 ops/s |
-| Drizzle ORM | 765,104 ns (0.765 ms) | 1,308 ops/s |
+| Raw postgres.js | 468,042 ns (0.468 ms) | 2,137 ops/s |
+| PgBuddy callbacks | 507,124 ns (0.507 ms) | 1,972 ops/s |
+| Kysely | 500,833 ns (0.501 ms) | 1,999 ops/s |
+| Drizzle ORM | 749,937 ns (0.750 ms) | 1,334 ops/s |
 
-In this run, the builder API was within roughly 5.0% of raw `postgres.js`, the
-callback API within roughly 4.1%, and Kysely within roughly 5.7%. The callback
-query is slightly faster than the builder API. Drizzle added roughly 61%.
+In this run, PgBuddy callbacks were within roughly 8.4% of raw `postgres.js`,
+Kysely within roughly 7.0%, and Drizzle added roughly 60%.
 Treat the ranking as the useful signal, not the absolute numbers. The remaining
 gap to raw `postgres.js` is mostly the deferred/batch terminal contract and
-result plumbing; the raw benchmark has no equivalent deferred contract. PGlite is in-process, so builder overhead looks larger here
-than it will against a remote PostgreSQL server.
+result plumbing; the raw benchmark has no equivalent deferred contract. PGlite is in-process, so query-layer overhead looks larger here than it will
+against a remote PostgreSQL server.
 
-The lambda path uses cached row proxies, prototype-based column and predicate
+The callback path uses cached row proxies, lightweight column and predicate
 handles, symbol-backed scope metadata, a two-operand fast path for `.and()` /
 `.or()`, and trusted column predicates that skip redundant Zod value
 validation. Free predicate helpers are still validated. The generated SQL is
-identical to the builder query, so runtime differences are builder overhead
+identical to the raw query, so runtime differences are query-layer overhead
 only.
 
 ## How to read this
