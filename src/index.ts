@@ -136,7 +136,7 @@ export {
   PostgresErrorCodes,
 } from "./database-errors";
 export type { JoinColumn, JoinExpr, JoinRow, JoinTarget } from "./linq/join";
-export { andJoin, orJoin } from "./linq/join";
+export { andJoin, joinSql, orJoin } from "./linq/join";
 export type {
   ArrayColumn,
   BoolColumn,

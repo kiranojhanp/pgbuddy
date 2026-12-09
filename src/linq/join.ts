@@ -30,6 +30,8 @@ export type JoinRow<T extends Row> = {
   [K in keyof T]-?: JoinColumn<T[K]>;
 };
 
+export type JoinColumnValue<C> = C extends JoinColumn<infer V> ? V : never;
+
 export type JoinTargetLike<S> = {
   getTableName(): string;
   getFieldNames(): readonly string[];
@@ -115,6 +117,13 @@ export function createJoinRow<T extends Row>(
   });
 }
 
+export function compileJoinColumn(
+  column: JoinColumn<unknown>,
+  sql: Sql<Record<string, unknown>>
+): SqlFragment {
+  return columnRef(sql, column);
+}
+
 export const isJoinTarget = (value: unknown): value is JoinTarget<unknown> =>
   typeof value === "object" &&
   value !== null &&
@@ -128,6 +137,13 @@ export function compileJoinExpr(expr: JoinExpr, sql: Sql<Record<string, unknown>
     .compile;
   if (!compile) throw new Error("Invalid join expression");
   return compile(sql);
+}
+
+export function joinSql(strings: TemplateStringsArray, ...values: unknown[]): JoinExpr {
+  return makeExpr((sql) => {
+    const mapped = values.map((value) => (isJoinColumn(value) ? columnRef(sql, value) : value));
+    return sql(strings, ...(mapped as never[]));
+  });
 }
 
 export function andJoin(...expressions: JoinExpr[]): JoinExpr {

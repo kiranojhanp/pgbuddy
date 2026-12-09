@@ -3,14 +3,17 @@ import type { input as ZodInput, ZodIssue, ZodObject, output as ZodOutput, ZodRa
 import { type DeferredQuery, deferredQuery } from "./deferred";
 import { Errors, QueryError, type QueryErrorCode, TableError } from "./errors";
 import {
+  compileJoinColumn,
   compileJoinExpr,
   createJoinRow,
   isJoinColumn,
   isJoinTarget,
   type JoinColumn,
+  type JoinColumnValue,
   type JoinExpr,
   type JoinRow,
   type JoinTarget,
+  joinSql,
 } from "./linq/join";
 import {
   evaluateColumnSelector,
@@ -40,7 +43,7 @@ import {
   RelationLoader,
   type RelationRefinement,
 } from "./relations";
-import type { GroupedExprQuery, GroupedQuery, JoinQuery, Table } from "./table";
+import type { GroupedExprQuery, GroupedQuery, JoinProjection, JoinQuery, Table } from "./table";
 import type {
   AggregateOptions,
   AggregateResult,
@@ -95,6 +98,12 @@ export type RelationFilterProxy<C extends ZodRelationConfig, Parent extends Row>
 export type WhereRow<T extends Row, R extends ZodRelations> = RowProxy<T> & {
   [K in keyof R]: RelationFilterProxy<R[K], T>;
 };
+
+type JoinRows<J extends Record<string, unknown>> = {
+  [K in keyof J]-?: JoinRow<NonNullable<J[K]> & Row>;
+};
+
+type FirstJoinRow<J extends Record<string, unknown>> = JoinRow<NonNullable<J[keyof J]> & Row>;
 type InsertFromSchema<S extends ZodSchema> = ZodInput<S>;
 type ZodParseResult = { success: boolean; data?: unknown; error?: { issues: ZodIssue[] } };
 type ZodLikeType = { safeParse: (value: unknown) => ZodParseResult };
@@ -2214,7 +2223,11 @@ export class ZodTable<
 
   innerJoin<A extends string, S2 extends ZodSchema>(
     target: ZodTable<S2> | JoinTarget<S2, A>,
-    on: (left: JoinRow<RowFromSchema<S>>, right: JoinRow<RowFromSchema<S2>>) => JoinExpr
+    on: (
+      left: JoinRow<RowFromSchema<S>>,
+      right: JoinRow<RowFromSchema<S2>>,
+      sql: typeof joinSql
+    ) => JoinExpr
   ): ZodJoinQuery<RowFromSchema<S>, K, I, { [P in A]: RowFromSchema<S2> }>;
   innerJoin<A extends string, S2 extends ZodSchema, V>(
     target: ZodTable<S2> | JoinTarget<S2, A>,
@@ -2247,7 +2260,11 @@ export class ZodTable<
 
   leftJoin<A extends string, S2 extends ZodSchema>(
     target: ZodTable<S2> | JoinTarget<S2, A>,
-    on: (left: JoinRow<RowFromSchema<S>>, right: JoinRow<RowFromSchema<S2>>) => JoinExpr
+    on: (
+      left: JoinRow<RowFromSchema<S>>,
+      right: JoinRow<RowFromSchema<S2>>,
+      sql: typeof joinSql
+    ) => JoinExpr
   ): ZodJoinQuery<RowFromSchema<S>, K, I, { [P in A]: RowFromSchema<S2> | null }>;
   leftJoin<A extends string, S2 extends ZodSchema, V>(
     target: ZodTable<S2> | JoinTarget<S2, A>,
@@ -2306,7 +2323,11 @@ export class ZodTable<
       mode === "inner"
         ? this.table.innerJoin(name, joinOptions as never)
         : this.table.leftJoin(name, joinOptions as never);
-    return new ZodJoinQuery(join as never, new Set(this.getFieldNames()));
+    return new ZodJoinQuery(
+      join as never,
+      new Set(this.getFieldNames()),
+      this.getNameOptions().columnMap
+    );
   }
 
   private buildJoin<S2 extends ZodSchema>(
@@ -2338,9 +2359,10 @@ export class ZodTable<
       expression = (
         onOrLeftKey as (
           left: JoinRow<RowFromSchema<S>>,
-          right: JoinRow<RowFromSchema<S2>>
+          right: JoinRow<RowFromSchema<S2>>,
+          sql: typeof joinSql
         ) => JoinExpr
-      )(left, right);
+      )(left, right, joinSql);
     }
 
     const on = compileJoinExpr(expression, this.table.getSql());
@@ -2356,7 +2378,11 @@ export class ZodTable<
       mode === "inner"
         ? this.table.innerJoin(alias, joinOptions as never)
         : this.table.leftJoin(alias, joinOptions as never);
-    return new ZodJoinQuery(join as never, new Set(this.getFieldNames()));
+    return new ZodJoinQuery(
+      join as never,
+      new Set(this.getFieldNames()),
+      this.getNameOptions().columnMap
+    );
   }
 
   groupBy<
@@ -2634,6 +2660,40 @@ export class ZodAggregatedQuery<
  * Schema-aware narrow join query. Use it to add further joins with a schema
  * instead of a column list.
  */
+export type JoinSelectResult<T extends Record<string, { alias: string; column: string }>> = {
+  [P in keyof T]: JoinColumnValue<T[P]>;
+};
+
+export class ZodJoinProjectedQuery<
+  T extends Row,
+  K extends SelectKeys<T>,
+  I extends Row,
+  Joined extends Record<string, unknown>,
+  Result,
+> {
+  constructor(
+    private readonly join: JoinQuery<T, K, I, Joined>,
+    private readonly projection: JoinProjection
+  ) {}
+
+  findMany(): Promise<Array<Result>> {
+    return this.join.selectProjection(this.projection).findMany() as Promise<Array<Result>>;
+  }
+
+  async findFirst(): Promise<Result | null> {
+    const rows = await this.findMany();
+    return rows[0] ?? null;
+  }
+
+  async findFirstOrThrow(): Promise<Result> {
+    const row = await this.findFirst();
+    if (!row) {
+      throw new QueryError(Errors.QUERY.NO_ROWS, { code: "NO_ROWS" });
+    }
+    return row;
+  }
+}
+
 export class ZodJoinQuery<
   T extends Row,
   K extends SelectKeys<T>,
@@ -2642,10 +2702,37 @@ export class ZodJoinQuery<
 > {
   private readonly join: JoinQuery<T, K, I, Joined>;
   private readonly baseFields: ReadonlySet<string>;
+  private readonly baseColumnMap?: ColumnMap;
 
-  constructor(join: JoinQuery<T, K, I, Joined>, baseFields?: ReadonlySet<string>) {
+  constructor(
+    join: JoinQuery<T, K, I, Joined>,
+    baseFields?: ReadonlySet<string>,
+    baseColumnMap?: ColumnMap
+  ) {
     this.join = join;
     this.baseFields = baseFields ?? new Set();
+    this.baseColumnMap = baseColumnMap;
+  }
+
+  private joinRows(): {
+    base: JoinRow<T>;
+    first: FirstJoinRow<Joined> | undefined;
+    joined: Record<string, JoinRow<Row>>;
+  } {
+    const base = createJoinRow<T>(
+      [...this.baseFields],
+      this.join.getBaseTableName(),
+      this.baseColumnMap
+    );
+    const joined: Record<string, JoinRow<Row>> = {};
+    for (const spec of this.join.getJoinSpecs()) {
+      joined[spec.alias] = createJoinRow<Row>(spec.columns, spec.alias, spec.columnMap);
+    }
+    return {
+      base,
+      first: Object.values(joined)[0] as FirstJoinRow<Joined> | undefined,
+      joined,
+    };
   }
 
   innerJoin<Name extends string, S2 extends ZodSchema>(
@@ -2671,7 +2758,9 @@ export class ZodJoinQuery<
         on,
         columnMap: options?.columnMap,
         columnCodecs: options?.columnCodecs,
-      }) as JoinQuery<T, K, I, Joined & { [P in Name]: RowFromSchema<S2> }>
+      }) as JoinQuery<T, K, I, Joined & { [P in Name]: RowFromSchema<S2> }>,
+      this.baseFields,
+      this.baseColumnMap
     );
   }
 
@@ -2698,57 +2787,165 @@ export class ZodJoinQuery<
         on,
         columnMap: options?.columnMap,
         columnCodecs: options?.columnCodecs,
-      }) as JoinQuery<T, K, I, Joined & { [P in Name]: RowFromSchema<S2> | null }>
+      }) as JoinQuery<T, K, I, Joined & { [P in Name]: RowFromSchema<S2> | null }>,
+      this.baseFields,
+      this.baseColumnMap
     );
   }
 
   where(predicate: (row: RowProxy<T>) => Predicate<T>): ZodJoinQuery<T, K, I, Joined>;
+  where(
+    predicate: (base: JoinRow<T>, first: FirstJoinRow<Joined>, joined: JoinRows<Joined>) => JoinExpr
+  ): ZodJoinQuery<T, K, I, Joined>;
   /** @deprecated Use where((row) => ...). */
   where(conditions: WhereInput<T>): ZodJoinQuery<T, K, I, Joined>;
   where(
-    input: WhereInput<T> | ((row: RowProxy<T>) => Predicate<T>)
+    input:
+      | WhereInput<T>
+      | ((row: RowProxy<T>) => Predicate<T>)
+      | ((base: JoinRow<T>, first: FirstJoinRow<Joined>, joined: JoinRows<Joined>) => JoinExpr)
   ): ZodJoinQuery<T, K, I, Joined> {
     if (typeof input === "function") {
-      const predicate = evaluateWhere(input, this.baseFields);
-      return new ZodJoinQuery(this.join.where(predicate), this.baseFields);
+      if (input.length >= 2) {
+        const { base, first, joined } = this.joinRows();
+        const expression = (
+          input as (
+            base: JoinRow<T>,
+            first: FirstJoinRow<Joined>,
+            joined: JoinRows<Joined>
+          ) => JoinExpr
+        )(base, first as FirstJoinRow<Joined>, joined as JoinRows<Joined>);
+        const fragment = compileJoinExpr(expression, this.join.getSql());
+        return new ZodJoinQuery(this.join.whereRaw(fragment), this.baseFields, this.baseColumnMap);
+      }
+
+      const predicate = evaluateWhere(input as (row: RowProxy<T>) => Predicate<T>, this.baseFields);
+      return new ZodJoinQuery(this.join.where(predicate), this.baseFields, this.baseColumnMap);
     }
-    return new ZodJoinQuery(this.join.where(input), this.baseFields);
+    return new ZodJoinQuery(this.join.where(input), this.baseFields, this.baseColumnMap);
   }
 
   whereRaw(fragment: SqlFragment): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.whereRaw(fragment));
+    return new ZodJoinQuery(this.join.whereRaw(fragment), this.baseFields, this.baseColumnMap);
   }
 
-  orderBy(spec: SortSpec<T>[]): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.orderBy(spec));
+  orderBy(
+    selector: (
+      base: JoinRow<T>,
+      first: FirstJoinRow<Joined>,
+      joined: JoinRows<Joined>
+    ) => JoinColumn<unknown>
+  ): ZodJoinQuery<T, K, I, Joined>;
+  /** @deprecated Use orderBy((base, joined) => ...). */
+  orderBy(spec: SortSpec<T>[]): ZodJoinQuery<T, K, I, Joined>;
+  orderBy(
+    input:
+      | SortSpec<T>[]
+      | ((
+          base: JoinRow<T>,
+          first: FirstJoinRow<Joined>,
+          joined: JoinRows<Joined>
+        ) => JoinColumn<unknown>)
+  ): ZodJoinQuery<T, K, I, Joined> {
+    if (typeof input === "function") {
+      return this.orderByJoin(input, "ASC");
+    }
+    return new ZodJoinQuery(this.join.orderBy(input), this.baseFields, this.baseColumnMap);
+  }
+
+  orderByDescending(
+    selector: (
+      base: JoinRow<T>,
+      first: FirstJoinRow<Joined>,
+      joined: JoinRows<Joined>
+    ) => JoinColumn<unknown>
+  ): ZodJoinQuery<T, K, I, Joined> {
+    return this.orderByJoin(selector, "DESC");
+  }
+
+  private orderByJoin(
+    selector: (
+      base: JoinRow<T>,
+      first: FirstJoinRow<Joined>,
+      joined: JoinRows<Joined>
+    ) => JoinColumn<unknown>,
+    direction: "ASC" | "DESC"
+  ): ZodJoinQuery<T, K, I, Joined> {
+    const { base, first, joined } = this.joinRows();
+    const column = selector(base, first as FirstJoinRow<Joined>, joined as JoinRows<Joined>);
+    if (!isJoinColumn(column)) {
+      throw new QueryError(Errors.WHERE.INVALID_SORT, { code: "INVALID_SORT" });
+    }
+    const sql = this.join.getSql();
+    return new ZodJoinQuery(
+      this.join.orderByRaw(sql`${compileJoinColumn(column, sql)} ${sql.unsafe(direction)}`),
+      this.baseFields,
+      this.baseColumnMap
+    );
   }
 
   orderByRaw(fragment: SqlFragment): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.orderByRaw(fragment));
+    return new ZodJoinQuery(this.join.orderByRaw(fragment), this.baseFields, this.baseColumnMap);
   }
 
   skip(count: number): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.skip(count));
+    return new ZodJoinQuery(this.join.skip(count), this.baseFields, this.baseColumnMap);
   }
 
   take(count: number): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.take(count));
+    return new ZodJoinQuery(this.join.take(count), this.baseFields, this.baseColumnMap);
   }
 
   distinct(): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.distinct());
+    return new ZodJoinQuery(this.join.distinct(), this.baseFields, this.baseColumnMap);
   }
 
   distinctOn(columns: readonly (keyof T & string)[]): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.distinctOn(columns));
+    return new ZodJoinQuery(this.join.distinctOn(columns), this.baseFields, this.baseColumnMap);
   }
 
   distinctOnExpr(expressions: readonly SqlFragment[]): ZodJoinQuery<T, K, I, Joined> {
-    return new ZodJoinQuery(this.join.distinctOnExpr(expressions));
+    return new ZodJoinQuery(
+      this.join.distinctOnExpr(expressions),
+      this.baseFields,
+      this.baseColumnMap
+    );
   }
 
-  select<K2 extends SelectKeys<T>>(fields: K2): ZodJoinQuery<T, K2, I, Joined> {
-    return new ZodJoinQuery(this.join.select(fields));
+  select<TResult extends Record<string, { alias: string; column: string }>>(
+    selector: (base: JoinRow<T>, first: FirstJoinRow<Joined>, joined: JoinRows<Joined>) => TResult
+  ): ZodJoinProjectedQuery<T, K, I, Joined, JoinSelectResult<TResult>>;
+  /** @deprecated Use select((base, joined) => ({ alias: base.column })). */
+  select<K2 extends SelectKeys<T>>(fields: K2): ZodJoinQuery<T, K2, I, Joined>;
+  select<
+    K2 extends SelectKeys<T>,
+    TResult extends Record<string, { alias: string; column: string }>,
+  >(
+    input:
+      | K2
+      | ((base: JoinRow<T>, first: FirstJoinRow<Joined>, joined: JoinRows<Joined>) => TResult)
+  ):
+    | ZodJoinQuery<T, K2, I, Joined>
+    | ZodJoinProjectedQuery<T, K, I, Joined, JoinSelectResult<TResult>> {
+    if (typeof input === "function") {
+      const { base, first, joined } = this.joinRows();
+      const result = input(base, first as FirstJoinRow<Joined>, joined as JoinRows<Joined>);
+      const projection: Array<JoinProjection[number]> = [];
+      for (const [alias, value] of Object.entries(result)) {
+        if (!isJoinColumn(value)) {
+          throw new QueryError(Errors.SELECT.INVALID_COLUMNS(alias), {
+            code: "INVALID_COLUMNS",
+          });
+        }
+        projection.push({ alias, tableAlias: value.alias, column: value.column });
+      }
+      if (projection.length === 0) {
+        throw new QueryError(Errors.SELECT.INVALID_COLUMNS(""), { code: "INVALID_COLUMNS" });
+      }
+      return new ZodJoinProjectedQuery(this.join, projection);
+    }
+
+    return new ZodJoinQuery(this.join.select(input), this.baseFields, this.baseColumnMap);
   }
 
   findMany(): Promise<Array<SelectFields<T, K>[0] & Joined>> {

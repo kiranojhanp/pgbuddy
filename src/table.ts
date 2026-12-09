@@ -430,6 +430,12 @@ export type JoinResult<
 > = T & { [P in Name]: JoinValue<J, Mode> };
 
 /** Options for a single narrow join. */
+export type JoinProjection = ReadonlyArray<{
+  alias: string;
+  tableAlias: string;
+  column: string;
+}>;
+
 export type JoinOptions<J extends Row = Row> = {
   /** Right-hand table name. Defaults to the join name. */
   table?: string;
@@ -443,7 +449,7 @@ export type JoinOptions<J extends Row = Row> = {
   columnCodecs?: ColumnCodecs;
 };
 
-type JoinSpec = {
+export type JoinSpec = {
   name: string;
   table: string;
   alias: string;
@@ -556,15 +562,32 @@ export class JoinQuery<
 > {
   private readonly table: Table<T, K, I>;
   private readonly joins: readonly JoinSpec[];
+  private readonly projection?: JoinProjection;
 
   /** @internal */
-  constructor(table: Table<T, K, I>, joins: readonly JoinSpec[]) {
+  constructor(table: Table<T, K, I>, joins: readonly JoinSpec[], projection?: JoinProjection) {
     this.table = table;
     this.joins = joins;
+    this.projection = projection;
   }
 
   private next(table: Table<T, K, I>): JoinQuery<T, K, I, Joined> {
-    return new JoinQuery<T, K, I, Joined>(table, this.joins);
+    return new JoinQuery<T, K, I, Joined>(table, this.joins, this.projection);
+  }
+
+  /** @internal */
+  getJoinSpecs(): readonly JoinSpec[] {
+    return this.joins;
+  }
+
+  /** @internal */
+  getBaseTableName(): string {
+    return this.table.getTableName();
+  }
+
+  /** @internal */
+  getSql(): Sql<Record<string, unknown>> {
+    return this.table.getSql();
   }
 
   private nextJoin<Name extends string, J extends Row, Mode extends "inner" | "left">(
@@ -574,10 +597,11 @@ export class JoinQuery<
     mode: Mode
   ): JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }> {
     const spec = createJoinSpec(table, name, options, mode, this.joins);
-    return new JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }>(table, [
-      ...this.joins,
-      spec,
-    ]);
+    return new JoinQuery<T, K, I, Joined & { [P in Name]: JoinValue<J, Mode> }>(
+      table,
+      [...this.joins, spec],
+      this.projection
+    );
   }
 
   innerJoin<Name extends string, J extends Row = Row>(
@@ -631,11 +655,18 @@ export class JoinQuery<
   }
 
   select<K2 extends SelectKeys<T>>(fields: K2): JoinQuery<T, K2, I, Joined> {
-    return new JoinQuery<T, K2, I, Joined>(this.table.select(fields), this.joins);
+    return new JoinQuery<T, K2, I, Joined>(this.table.select(fields), this.joins, this.projection);
+  }
+
+  /** @internal */
+  selectProjection(projection: JoinProjection): JoinQuery<T, K, I, Joined> {
+    return new JoinQuery<T, K, I, Joined>(this.table, this.joins, projection);
   }
 
   findMany(): Promise<Array<SelectFields<T, K>[0] & Joined>> {
-    return this.table.executeJoins(this.joins) as Promise<Array<SelectFields<T, K>[0] & Joined>>;
+    return this.table.executeJoins(this.joins, this.projection) as Promise<
+      Array<SelectFields<T, K>[0] & Joined>
+    >;
   }
 
   async findFirst(): Promise<(SelectFields<T, K>[0] & Joined) | null> {
@@ -2812,7 +2843,8 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
    * Execute narrow joins. Used by `JoinQuery`.
    */
   async executeJoins<Joined extends Record<string, unknown>>(
-    joins: readonly JoinSpec[]
+    joins: readonly JoinSpec[],
+    projection?: JoinProjection
   ): Promise<Array<SelectFields<T, K>[0] & Joined>> {
     if (joins.length === 0) {
       throw new QueryError(Errors.SELECT.INVALID_JOIN, { code: "INVALID_JOIN" });
@@ -2827,6 +2859,11 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
     ) {
       throw new QueryError(Errors.SELECT.INVALID_COLUMNS("*"), { code: "INVALID_COLUMNS" });
     }
+    const projectionSelection = projection?.map(
+      ({ alias, tableAlias, column }) =>
+        this.sql`${this.sql(tableAlias)}.${this.sql(column)} AS ${this.sql(alias)}`
+    );
+
     const leftSelection =
       selected.length === 0 || selected[0] === "*"
         ? this.sql`${this.sql(this.tableName)}.*`
@@ -2863,14 +2900,25 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       return index === 0 ? clause : this.sql`${acc} ${clause}`;
     }, this.sql``);
 
+    const selection = projectionSelection
+      ? projectionSelection.reduce(
+          (acc, part, index) => (index === 0 ? part : this.sql`${acc}, ${part}`),
+          this.sql``
+        )
+      : this.sql`${leftSelection}, ${rightSelections}`;
+
     const rows = await this.sql<Array<Record<string, unknown>>>`
-            SELECT ${this.distinctFragment()}${leftSelection}, ${rightSelections}
+            SELECT ${this.distinctFragment()}${selection}
             FROM ${this.sql(this.tableName)}
             ${joinClauses}
             ${buildWhereInputs(this.sql, this.whereInputs, options)}
             ${this.orderFragment()}
             ${createLimitFragment(this.sql, this.takeValue ?? this.defaultTake, this.skipValue)}
         `;
+
+    if (projection) {
+      return rows as Array<SelectFields<T, K>[0] & Joined>;
+    }
 
     return rows.map((row) => {
       const result = { ...row };

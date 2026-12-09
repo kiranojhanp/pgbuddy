@@ -314,6 +314,34 @@ describe("LINQ-style where", () => {
       .findMany();
     expect(aliased).toHaveLength(1);
     expect(aliased[0]?.p.published).toBe(true);
+
+    const scoped = await users()
+      .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
+      .where((_u, p) => p.published.eq(true))
+      .orderBy((_u, p) => p.id)
+      .findMany();
+    expect(scoped.map((row) => row.posts.id)).toEqual([1, 3, 4]);
+
+    const projected = await users()
+      .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
+      .where((u) => u.email.eq("ada@example.com"))
+      .orderBy((_u, p) => p.id)
+      .select((u, p) => ({ userId: u.id, postId: p.id, published: p.published }))
+      .findMany();
+    expect(projected).toEqual([
+      { userId: 1, postId: 1, published: true },
+      { userId: 1, postId: 2, published: false },
+    ]);
+
+    const rawJoin = await users()
+      .innerJoin(
+        posts().as("posts"),
+        (u, p, q) => q`${u.id} = ${p.user_id} AND ${p.published} = ${true}`
+      )
+      .where((u) => u.email.eq("ada@example.com"))
+      .findMany();
+    expect(rawJoin).toHaveLength(1);
+    expect(rawJoin[0]?.posts.id).toBe(1);
   });
 
   test("supports reusable filters and dynamic lists", async () => {

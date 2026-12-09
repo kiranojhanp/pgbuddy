@@ -489,6 +489,8 @@ Done:
 - `select(row => ({ alias: row.column }))` projection
 - `any()` and `all()` terminals
 - Relation `some()`, `none()`, and `every()` quantifiers
+- Table-object joins with aliases, predicate callbacks, and key selectors
+- Joined-scope `where`, `orderBy`, `select`, and raw `sql` callbacks
 - Adapter-table support for where, orderBy, select, any, and all
 - Builder-form deprecations for where, orderBy, select, and relation filters
 - Monomorphic runtime handles, cached proxies, trusted predicate validation
@@ -496,7 +498,7 @@ Done:
 
 Still to land:
 
-- Join-condition callback syntax
+- `rightJoin` / `fullJoin`
 - `groupBy` / `having` / aggregate proxy syntax
 - README rewrite for every advanced guide
 - Removal of deprecated builder overloads in the next major

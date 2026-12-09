@@ -121,3 +121,9 @@ usersWithPosts.innerJoin(
   (u) => u.missing,
   (p) => p.user_id
 );
+
+const selectedJoin = usersWithPosts
+  .innerJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id))
+  .select((u, p) => ({ id: u.id, published: p.published }))
+  .findMany();
+const _selectedJoin: Promise<Array<{ id: number; published: boolean }>> = selectedJoin;
