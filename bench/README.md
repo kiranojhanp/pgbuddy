@@ -86,12 +86,20 @@ gap to raw `postgres.js` is mostly the deferred/batch terminal contract and
 result plumbing; the raw benchmark has no equivalent deferred contract. PGlite is in-process, so query-layer overhead looks larger here than it will
 against a remote PostgreSQL server.
 
+## Query-layer cost
+
+A build-only loop (callback evaluation plus SQL assembly, without executing the
+query) measures roughly **7 µs per query** on the benchmark machine. The full
+in-process PGlite round trip is around 0.5 ms, so query construction is roughly
+**1.5%** of the sample. The table differences above are dominated by SQL
+execution and run-to-run variance; further micro-optimization would be noise at
+this query size.
+
 The callback path uses cached row proxies, lightweight column and predicate
 handles, symbol-backed scope metadata, a two-operand fast path for `.and()` /
 `.or()`, and trusted column predicates that skip redundant Zod value
 validation. Free predicate helpers are still validated. The generated SQL is
-identical to the raw query, so runtime differences are query-layer overhead
-only.
+identical to the raw query.
 
 ## How to read this
 
