@@ -6,7 +6,7 @@
 [![npm](https://img.shields.io/npm/v/pgbuddy.svg)](https://www.npmjs.com/package/pgbuddy)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/kiranojhanp/pgbuddy/blob/master/LICENSE)
 [![postgres.js v4](https://img.shields.io/badge/postgres.js-%5E4.0.0-336791?logo=postgresql&logoColor=white)](https://github.com/porsager/postgres)
-[![Ask DeepWiki](https://deepwiki.com/badge-maker?url=https%3A%2F%2Fdeepwiki.com%2Fkiranojhanp%2Fpgbuddy)](https://deepwiki.com/kiranojhanp/pgbuddy)
+[![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/kiranojhanp/pgbuddy)
 
 [Cheat sheet](#cheat-sheet) · [Quick start](#quick-start) · [Why PgBuddy](#why-pgbuddy) · [Documentation](#documentation) · [AI agents](#ai-agents)
 
