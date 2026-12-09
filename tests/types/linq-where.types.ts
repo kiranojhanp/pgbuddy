@@ -25,7 +25,7 @@ const q5 = users.where((u) => u.active.eq(true));
 const q6 = users.where((u) => u.active.eq(false));
 const q7 = users.where((u) => u.active.not());
 const q8 = users.where((u) => u.age.between(18, 65).not());
-const q9 = users.where({ status: "active" });
+const q9 = users.where((u) => u.status.eq("active"));
 const _all = [q1, q2, q3, q4, q5, q6, q7, q8, q9];
 
 const isAdult = (u: RowProxy<User>): Predicate<User> => u.age.gte(18);
@@ -55,7 +55,7 @@ users.where((u) => u.age);
 // @ts-expect-error - callback must return a predicate
 users.where((u) => u.email);
 
-const ordered = users.orderBy((u) => u.age).thenByDescending((u) => u.id);
+const ordered = users.orderBy((u) => [u.age, u.id.desc()]);
 const _ordered = ordered;
 const orderedTerms = users.orderBy((u) => [
   u.status,

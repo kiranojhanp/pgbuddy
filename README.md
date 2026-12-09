@@ -37,9 +37,9 @@ const { rows, total } = await users
 `rows` is typed from the schema. `total` is the filtered count from the same round trip. No code generation, no decorators, no separate runtime process.
 
 > [!NOTE]
-> **LINQ-first API.** Filters, sorting, projection, joins, grouping, and aggregates use typed callback syntax. Builder-style `where`, `orderBy`, `select`, `groupBy`, aggregate-option, and relation-filter forms are deprecated.
+> **LINQ-first API.** Filters, sorting, projection, joins, grouping, and aggregates use typed callback syntax everywhere.
 >
-> **Scope: 2.x.** PgBuddy is intentionally narrow. It covers common single-table work, read-only relations, chained joins, grouped aggregates, and execution helpers. Everything outside that surface stays available through `db.sql`.
+> **Scope.** PgBuddy is intentionally narrow. It covers common single-table work, read-only relations, chained joins, grouped aggregates, and execution helpers. Everything outside that surface stays available through `db.sql`.
 
 ## Why PgBuddy?
 
@@ -105,35 +105,6 @@ Four rules that surprise people:
 2. `whereIf()` skips only `undefined`; `0` and `""` still apply.
 3. Mixed `.and()` / `.or()` chains throw. Group explicitly with `or(a.and(b), c)`.
 4. Boolean columns are never bare predicates. Use `.isTrue()` / `.isFalse()`.
-
-### Migrating from 2.x
-
-| 2.x form | Canonical form |
-| --- | --- |
-| `where({ status: "active" })` | `where((u) => u.status.eq("active"))` |
-| `where([{ field: "age", operator: ">", value: 18 }])` | `where((u) => u.age.gt(18))` or `or(...)` / `and(...)` |
-| `orderByDescending((u) => u.created_at)` | `orderBy((u) => u.created_at.desc())` |
-| `orderBy([{ column: "status", direction: "ASC" }])` | `orderBy((u) => u.status)` |
-| `select(["id", "email"])` | `select((u) => ({ id: u.id, email: u.email }))` |
-| `whereRelated("posts", ...)` | `where((u) => u.posts.any((p) => ...))` |
-| `whereMissing("posts")` | `where((u) => u.posts.none())` |
-| `whereEvery("posts", ...)` | `where((u) => u.posts.all((p) => ...))` |
-| `innerJoin("posts", PostSchema, on)` | `innerJoin(posts, ({ users, posts }) => ...)` |
-| `groupBy(["status"], { count: ... })` | `groupBy((o) => o.status).select((g) => ...)` |
-| `aggregate({ count: true, sumInt: [...] })` | `aggregate((a) => ({ count: a.count(), total: a.sumInt(...) }))` |
-
-### Enforce the canonical form
-
-Ship the preset with ESLint:
-
-```json
-{
-  "extends": ["pgbuddy/eslint"]
-}
-```
-
-It warns on deprecated builder forms, relation-filter aliases, `andJoin`/`orJoin`,
-and string/schema joins.
 
 ## Quick start
 
@@ -393,7 +364,7 @@ users.where((u) => u.posts.none((p) => p.flagged.isTrue()));
 users.where((u) => u.posts.all((p) => p.published.isTrue()));
 ```
 
-`any`, `none`, and `all` lower to `EXISTS` / `NOT EXISTS`; `all` uses `IS NOT TRUE`, so NULL fails. `whereRelated`, `whereMissing`, and `whereEvery` remain deprecated aliases. `orderByRelated` sorts parents by a correlated aggregate. Many-to-many relations use `through` instead of `foreignKey`.
+`any`, `none`, and `all` lower to `EXISTS` / `NOT EXISTS`; `all` uses `IS NOT TRUE`, so NULL fails. `orderByRelated` sorts parents by a correlated aggregate. Many-to-many relations use `through` instead of `foreignKey`.
 
 ## Joins
 

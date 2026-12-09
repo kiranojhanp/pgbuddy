@@ -39,12 +39,8 @@ export function createRowProxy<T extends Row>(
         if (relation) {
           return {
             any: (refine?: (row: unknown) => unknown) => relation("any", refine),
-            /** @deprecated Use any(). */
-            some: (refine?: (row: unknown) => unknown) => relation("any", refine),
             none: (refine?: (row: unknown) => unknown) => relation("none", refine),
             all: (refine?: (row: unknown) => unknown) => relation("all", refine),
-            /** @deprecated Use all(). */
-            every: (refine?: (row: unknown) => unknown) => relation("all", refine),
           };
         }
 

@@ -145,20 +145,7 @@ const [updatedUser] = await users
 const [deletedUser] = await users.where((u) => u.id.eq(1)).delete();
 ```
 
-`update` and `delete` require a `where` clause. The selector form of `select`
-is canonical for reads; to narrow a write's `RETURNING` projection, use the
-column-list form before the write:
-
-```typescript
-const [updated] = await users
-  .select(["id"])
-  .where((u) => u.id.eq(1))
-  .update({ name: "Ada" });
-// Array<{ id: number }>
-```
-
-That column-list form is the only list projection on the main query surface that
-remains canonical; read projections use the selector form.
+`update` and `delete` require a `where` clause. Reads use the selector `select` form; writes return full rows.
 
 ## Upsert and bulk inserts
 
@@ -191,8 +178,7 @@ const rows = await users
 `select` comes after `groupBy`, so `having` and `orderBy` reference projected
 names. `having` accepts projected aggregate conditions such as
 `r.count.gt(1)`. `orderBy`, `skip`, and `take` compose with the grouped query,
-and `g.key` is the group-key marker. The pre-select `having` / `orderBy` form
-that uses the `g` proxy is deprecated.
+and `g.key` is the group-key marker.
 
 Aggregates are `count`, `countBig`, `countDistinct`, `sum`, `sumInt`, `avg`,
 `min`, and `max`. `sum` returns a `string`; `sumInt` returns a `bigint` for
@@ -321,13 +307,11 @@ const allPublished = await users
 
 `any`, `none`, and `all` lower to `EXISTS` / `NOT EXISTS`; `all` uses
 `IS NOT TRUE`, so a NULL row does not satisfy it, and `all` is true when there
-are zero related rows. `whereRelated`, `whereMissing`, and `whereEvery` are
-deprecated aliases. `orderByRelated` sorts parents by a correlated aggregate,
+are zero related rows. `orderByRelated` sorts parents by a correlated aggregate,
 and many-to-many relations use `through` instead of `foreignKey`.
 
-`include` also accepts an optional refinement. Refinements use the compact
-`RelationBuilder` surface (object conditions, sort specs, `take`, and a field
-list), not the main LINQ selector syntax above.
+`include` also accepts an optional refinement. Refinements use the same LINQ
+selectors as the main query surface, plus `take`.
 
 ## Joins
 
@@ -359,8 +343,7 @@ const manager = users.as("manager");
 ```
 
 Chained joins extend the same scope by alias. A general join tree is not
-supported; use `db.sql` for that. The deprecated string/schema join overload
-takes a name, schema, and raw `on` fragment instead of a table object.
+supported; use `db.sql` for that.
 
 ## Counts, existence, and aggregates
 
@@ -376,8 +359,7 @@ const totals = await users.aggregate((a) => ({
 }));
 ```
 
-`aggregate` takes a projection callback; the older options-object form is
-deprecated. Counts are numbers. `sum` returns a `string`, `sumInt` returns a
+`aggregate` takes a projection callback. Counts are numbers. `sum` returns a `string`, `sumInt` returns a
 `bigint` for integer columns, and whole-table aggregates other than counts are
 nullable because they run over zero rows.
 
@@ -390,9 +372,8 @@ const results = await users
   .findMany();
 ```
 
-The legacy `{ field, operator, value }` array form is deprecated. Write typed
-filters with column methods, and reserve `whereRaw` / `whereExpr` for trusted
-SQL.
+Write typed filters with column methods, and reserve `whereRaw` / `whereExpr`
+for trusted SQL.
 
 ## Composable predicates
 

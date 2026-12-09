@@ -52,10 +52,14 @@ describe("schema + validator adapter", () => {
     });
     expect(created.email).toBe("ada@example.com");
 
-    const found = await users().where({ email: "ada@example.com" }).findFirst();
+    const found = await users()
+      .where((u) => u.email.eq("ada@example.com"))
+      .findFirst();
     expect(found?.id).toBe(1);
 
-    const [updated] = (await users().where({ id: 1 }).update({ status: "inactive" })) as Array<{
+    const [updated] = (await users()
+      .where((u) => u.id.eq(1))
+      .update({ status: "inactive" })) as Array<{
       status: string;
     }>;
     expect(updated?.status).toBe("inactive");

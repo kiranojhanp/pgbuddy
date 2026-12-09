@@ -274,13 +274,10 @@ predicates participate in normal `where` composition and column mapping.
 
 - `where` validates field names and values against the schema
 - `select` accepts a selector callback that validates projected columns against
-  the schema; the deprecated column-list form validates projected column names;
-  `"*"` means every schema column (never `SELECT *`), and results are returned in
-  schema order
+  the schema
 - `omit` removes columns from that schema projection
 - `orderBy` accepts a selector returning columns or sort terms and validates them
-  against the schema; the deprecated `SortSpec[]` form validates columns and
-  directions
+  against the schema
 - `create` / `createMany` validate input data
 - `update` validates partial updates
 
@@ -305,33 +302,19 @@ const users = db.table("users", UserSchema, {
 const rows = await users
   .include("posts", (posts) =>
     posts
-      .where({ published: true })
-      .orderBy([{ column: "created_at", direction: "DESC" }])
+      .where((p) => p.published.isTrue())
+      .orderBy((p) => p.created_at.desc())
       .take(5)
-      .select(["id", "title"])
+      .select((p) => ({ id: p.id, title: p.title }))
   )
-  .findMany();
-
-// Equivalent declarative form
-const rows = await users
-  .include("posts", {
-    where: { published: true },
-    orderBy: [{ column: "created_at", direction: "DESC" }],
-    take: 5,
-    select: ["id", "title"],
-  })
   .findMany();
 ```
 
 - `relation: "many"` returns an array; `"one"` returns a record or `null`.
-- `include` accepts a refinement callback or a declarative options object:
-  `{ where, orderBy, take, select }`. `take` applies per parent row.
-- Relation refinements use the compact `RelationBuilder` shown above, which
-  keeps object equality, `SortSpec[]`, and column-list `select`. These forms are
-  intentionally supported for refinements; the main query surface uses selector
-  callbacks.
+- `include` accepts a refinement callback. `take` applies per parent row.
+- Relation refinements use the same LINQ selectors as the main query surface.
 - `withCount("posts")` adds `posts_count: number` to each row. It accepts a
-  refinement: `withCount("posts", (posts) => posts.where({ published: true }))`
+  refinement: `withCount("posts", (posts) => posts.where((p) => p.published.isTrue()))`
   counts matching rows only (order/take/select are ignored for counts).
 - `withAggregate("posts", { count, sum, avg, min, max })` adds per-relation
   aggregate fields such as `posts_count` and `posts_sum_id`. It accepts the same
@@ -343,8 +326,6 @@ const rows = await users
   `row.posts.none((p) => ...)` lowers to `NOT EXISTS`;
   `row.posts.all((p) => ...)` means "no row where the predicate is not true" and
   uses `IS NOT TRUE`, so `NULL` fails.
-  `whereRelated`, `whereMissing`, and `whereEvery` are deprecated aliases.
-  `whereEvery("posts")` without a refinement is a no-op (vacuously true).
 - `localKey`/`foreignKey` accept arrays for composite keys.
 - Many-to-many relations use `through: { table, parentKey, relatedKey, targetKey? }`
   instead of `foreignKey`. Through relations support includes, counts, and the
@@ -362,7 +343,7 @@ const rows = await users
 - Computed fields compose with relations: `.selectExpr({...}).findMany()`
   and relation methods can follow `selectExpr`.
 - Joins use table objects: `users.innerJoin(posts, ({ users, posts }) => ...)`
-  and `leftJoin`; see the Joins section. String/schema joins are deprecated.
+  and `leftJoin`; see the Joins section.
 - Nested relations are declared with a child `relations` map on the relation
   config and load automatically when the parent relation is included. Cyclic
   relation configs are rejected at table construction.
@@ -398,18 +379,6 @@ const rows = await users
   .select((u) => ({ id: u.id, email: u.email, signedUp: u.created_at }))
   .findMany();
 ```
-
-The deprecated column-list form `select(["id", "email"])` remains for write
-`RETURNING` projections, where it still applies to `create`, `createMany`,
-`update`, and `delete`:
-
-```typescript
-const created = await users
-  .select(["id", "email"])
-  .create({ email, name });
-```
-
-`"*"` means every schema column, never `SELECT *`.
 
 #### omit(columns)
 
@@ -452,11 +421,6 @@ users.whereIf(search, (u, value) => u.name.icontains(value));
 
 `whereIf` skips only `undefined`; `0` and `""` still apply, and the callback
 receives the narrowed value.
-
-Deprecated: the object and `WhereCondition[]` overloads of
-`where(conditions: WhereInput<T>)`. The object equality form
-(`{ status: "active" }`) and the `WhereCondition[]` operator-array form still run
-but are not canonical; use the callback form above.
 
 #### whereUnique(where)
 
@@ -514,10 +478,6 @@ column:
 ```typescript
 users.orderBy((u) => [u.status, u.created_at.desc(), u.last_login.nullsLast()]);
 ```
-
-Deprecated: `orderBy(spec: SortSpec<T>[])`. The array-of-specs form still runs.
-`orderByDescending`, `thenBy`, and `thenByDescending` remain compatibility
-aliases.
 
 #### orderByRaw(fragment)
 
@@ -792,12 +752,6 @@ column type. `bigint` does not survive `JSON.stringify`.
 `groupByExpr(expressions, aggregates)` remains available for grouping by SQL
 expressions. Relations are not available on grouped queries.
 
-Deprecated: `groupBy(columns, aggregates)` with SQL-expression aggregate aliases
-still runs, including its `having(fragment | conditions)`, `where`, `whereRaw`,
-`orderBy(spec)`, `orderByRaw`, `skip`, and `take` builder methods. The pre-select
-`having()` / `orderBy()` form with the `g` proxy also still runs. Use the
-select-first form above.
-
 #### aggregate(selector)
 
 ```typescript
@@ -824,22 +778,6 @@ const stats = await users.aggregate((a) => ({
 All column aggregates are nullable over zero rows; counts are not. For grouped
 aggregates use `groupBy()`/`select()`/`having()`; use `db.sql` for advanced
 grouping such as `FILTER`, `ROLLUP`, or `CUBE`.
-
-Deprecated: `aggregate(options)` with column lists:
-
-```typescript
-aggregate({
-  count?: boolean;
-  countDistinct?: readonly (keyof T & string)[];
-  sum?: readonly (keyof T & string)[];
-  sumInt?: readonly (keyof T & string)[];
-  avg?: readonly (keyof T & string)[];
-  min?: readonly (keyof T & string)[];
-  max?: readonly (keyof T & string)[];
-})
-```
-
-The options-object form still runs.
 
 ### Joins
 
@@ -983,96 +921,6 @@ Delete records matching `where` and return the deleted rows (respects
 ---
 
 ## Types
-
-### WhereCondition\<T\>
-
-Deprecated: use the callback form
-`where((u) => u.status.eq("active").and(u.age.gte(18)))` instead.
-
-```typescript
-type WhereCondition<T> = {
-  field: keyof T;
-} & (
-  | { operator: "=" | "!=" | ">" | "<" | ">=" | "<="; value: string | number | boolean | Date }
-  | { operator: "LIKE" | "ILIKE"; value: string; pattern?: LikePattern }
-  | { operator: "IN"; value: Array<string | number | boolean | Date> }
-  | { operator: "IS NULL" | "IS NOT NULL"; value?: never }
-);
-```
-
-### SqlOperator
-
-```typescript
-type SqlOperator =
-  | "="
-  | "!="
-  | ">"
-  | "<"
-  | ">="
-  | "<="
-  | "LIKE"
-  | "ILIKE"
-  | "IN"
-  | "IS NULL"
-  | "IS NOT NULL";
-```
-
-### LikePattern
-
-```typescript
-type LikePattern = "startsWith" | "endsWith" | "contains" | "exact";
-```
-
-### SortSpec\<T\>
-
-Deprecated: direction now lives on the column, as in
-`orderBy((u) => [u.status, u.created_at.desc()])`.
-
-```typescript
-interface SortSpec<T> {
-  column: keyof T & string;
-  direction: "ASC" | "DESC";
-  nulls?: "first" | "last";
-}
-```
-
----
-
-## Column mapping
-
-```typescript
-const users = db.table("users", UserSchema, {
-  columnMap: {
-    fullName: "full_name",
-    createdAt: "created_at",
-  },
-});
-```
-
-Results keep schema field names. The map applies to reads, writes, filters,
-ordering, distinct, cursors, aggregates, and grouping. Set `columnMap` on the
-client to apply a default map to every table.
-
-`columnCodecs` adds per-field serialization:
-
-```typescript
-const products = db.table("products", ProductSchema, {
-  columnMap: { price: "price_cents" },
-  columnCodecs: {
-    price: {
-      encode: (value) => Math.round(Number(value) * 100),
-      decode: (value) => Number(value) / 100,
-    },
-  },
-});
-```
-
-Codecs apply to writes, filter values, cursors, and decoded rows; SQL-fragment
-values bypass encoding. Relation configs, right-side join columns, and
-relation-loaded child rows do not use table codecs yet. `postgres.camel`
-remains an alternative for connection-wide camelCase mapping.
-
-## Error types
 
 ### QueryError
 

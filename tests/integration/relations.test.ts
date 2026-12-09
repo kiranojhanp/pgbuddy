@@ -202,7 +202,7 @@ describe("relations", () => {
 
     const rows = await users()
       .include("posts")
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(rows).toHaveLength(2);
@@ -227,43 +227,25 @@ describe("relations", () => {
     const first = await users().include("posts").findFirst();
     expect(first?.posts).toHaveLength(1);
 
-    const unique = await users().where({ id: 1 }).include("posts").findUnique();
+    const unique = await users()
+      .where((u) => u.id.eq(1))
+      .include("posts")
+      .findUnique();
     expect(unique?.posts).toHaveLength(1);
 
     const firstOrThrow = await users().include("posts").findFirstOrThrow();
     expect(firstOrThrow.posts).toHaveLength(1);
 
-    const uniqueOrThrow = await users().where({ id: 1 }).include("posts").findUniqueOrThrow();
+    const uniqueOrThrow = await users()
+      .where((u) => u.id.eq(1))
+      .include("posts")
+      .findUniqueOrThrow();
     expect(uniqueOrThrow.posts).toHaveLength(1);
   });
 
   test("returns empty arrays when there are no parents", async () => {
     const rows = await users().include("posts").findMany();
     expect(rows).toEqual([]);
-  });
-
-  test("include auto-selects an omitted local key and strips it afterwards", async () => {
-    await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
-    await sql`
-      INSERT INTO posts (id, user_id, title)
-      VALUES (10, 1, 'First'), (11, 1, 'Second')
-    `;
-
-    const rows = await users().select(["name"]).include("posts").findMany();
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).not.toHaveProperty("id");
-    expect(rows[0]?.name).toBe("Ada");
-    expect(rows[0]?.posts.map((post) => post.id)).toEqual([10, 11]);
-  });
-
-  test("include auto-selects the local key for withCount too", async () => {
-    await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
-    await sql`INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'First')`;
-
-    const rows = await users().select(["name"]).withCount("posts").findMany();
-
-    expect(rows).toEqual([{ name: "Ada", posts_count: 1 }]);
   });
 
   test("relation refinements filter, order, limit and project", async () => {
@@ -281,12 +263,12 @@ describe("relations", () => {
     const rows = await users()
       .include("posts", (posts) =>
         posts
-          .where({ published: true })
-          .orderBy([{ column: "created_at", direction: "DESC" }])
+          .where((u) => u.published.eq(true))
+          .orderBy((u) => [u.created_at.desc()])
           .take(1)
-          .select(["id", "title"])
+          .select((u) => ({ id: u.id, title: u.title }))
       )
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
 
     // take() applies per parent, not to the whole batched query.
@@ -306,7 +288,9 @@ describe("relations", () => {
     await sql`INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'First')`;
 
     const rows = await users()
-      .include("posts", (posts) => posts.select(["id", "user_id", "title"]))
+      .include("posts", (posts) =>
+        posts.select((u) => ({ id: u.id, user_id: u.user_id, title: u.title }))
+      )
       .findMany();
 
     expect(rows[0]?.posts[0]).toEqual({
@@ -324,7 +308,7 @@ describe("relations", () => {
 
     const injection = "' OR 1=1 --";
     const rows = await users()
-      .include("posts", (posts) => posts.where({ title: injection }))
+      .include("posts", (posts) => posts.where((u) => u.title.eq(injection)))
       .findMany();
 
     expect(rows[0]?.posts).toEqual([]);
@@ -339,7 +323,7 @@ describe("relations", () => {
 
     const rows = await users()
       .withCount("posts")
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(rows[0]?.posts_count).toBe(2);
@@ -361,13 +345,17 @@ describe("relations", () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
     await sql`INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'First')`;
 
-    const row = await users().where({ id: 1 }).withCount("posts").include("posts").findUnique();
+    const row = await users()
+      .where((u) => u.id.eq(1))
+      .withCount("posts")
+      .include("posts")
+      .findUnique();
 
     expect(row?.posts_count).toBe(1);
     expect(row?.posts).toHaveLength(1);
   });
 
-  test("whereRelated filters with EXISTS and composes with where", async () => {
+  test("any filters with EXISTS and composes with where", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Linus')`;
     await sql`
       INSERT INTO posts (id, user_id, title, published)
@@ -378,51 +366,54 @@ describe("relations", () => {
     `;
 
     const rows = await users()
-      .whereRelated("posts", (posts) => posts.where({ published: true }))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.posts.any((u) => u.published.eq(true)))
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(rows.map((row) => row.id)).toEqual([1, 3]);
 
     const narrowed = await users()
-      .whereRelated("posts", (posts) => posts.where({ published: true }))
+      .where((u) => u.posts.any((u) => u.published.eq(true)))
       .where(eq("name", "Linus"))
       .findMany();
 
     expect(narrowed.map((row) => row.id)).toEqual([3]);
   });
 
-  test("whereRelated is parameterized", async () => {
+  test("any is parameterized", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
     await sql`INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'First')`;
 
     const rows = await users()
-      .whereRelated("posts", (posts) => posts.where({ title: "' OR 1=1 --" }))
+      .where((u) => u.posts.any((u) => u.title.eq("' OR 1=1 --")))
       .findMany();
 
     expect(rows).toEqual([]);
   });
 
-  test("whereMissing filters with NOT EXISTS", async () => {
+  test("none filters with NOT EXISTS", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')`;
     await sql`INSERT INTO posts (id, user_id, title) VALUES (10, 1, 'First')`;
 
     const rows = await users()
-      .whereMissing("posts")
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.posts.none())
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(rows.map((row) => row.id)).toEqual([2]);
   });
 
-  test("whereRelated composes with include", async () => {
+  test("any composes with include", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')`;
     await sql`
       INSERT INTO posts (id, user_id, title)
       VALUES (10, 1, 'First'), (11, 2, 'Second')
     `;
 
-    const rows = await users().whereRelated("posts").include("posts").findMany();
+    const rows = await users()
+      .where((u) => u.posts.any())
+      .include("posts")
+      .findMany();
 
     expect(rows).toHaveLength(2);
     expect(rows[0]?.posts).toHaveLength(1);
@@ -440,7 +431,7 @@ describe("relations", () => {
 
     const rows = await teams()
       .include("members")
-      .orderBy([{ column: "name", direction: "ASC" }])
+      .orderBy((u) => [u.name])
       .findMany();
 
     expect(rows.map((row) => [row.name, row.members.map((member) => member.id)])).toEqual([
@@ -448,25 +439,6 @@ describe("relations", () => {
       ["Beta", [12]],
       ["Gamma", []],
     ]);
-  });
-
-  test("include auto-selects composite local keys", async () => {
-    await sql`
-      INSERT INTO teams (tenant_id, slug, name)
-      VALUES (1, 'a', 'Alpha')
-    `;
-    await sql`
-      INSERT INTO members (id, tenant_id, team_slug, name)
-      VALUES (10, 1, 'a', 'Ada')
-    `;
-
-    const rows = await teams().select(["name"]).include("members").findMany();
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]).not.toHaveProperty("tenant_id");
-    expect(rows[0]).not.toHaveProperty("slug");
-    expect(rows[0]?.name).toBe("Alpha");
-    expect(rows[0]?.members.map((member) => member.id)).toEqual([10]);
   });
 
   test("withCount supports composite keys", async () => {
@@ -481,13 +453,13 @@ describe("relations", () => {
 
     const rows = await teams()
       .withCount("members")
-      .orderBy([{ column: "name", direction: "ASC" }])
+      .orderBy((u) => [u.name])
       .findMany();
 
     expect(rows.map((row) => row.members_count)).toEqual([1, 1]);
   });
 
-  test("whereRelated and whereMissing support composite keys", async () => {
+  test("any and none support composite keys", async () => {
     await sql`
       INSERT INTO teams (tenant_id, slug, name)
       VALUES (1, 'a', 'Alpha'), (1, 'b', 'Beta')
@@ -498,12 +470,14 @@ describe("relations", () => {
     `;
 
     const withMembers = await teams()
-      .whereRelated("members")
-      .orderBy([{ column: "name", direction: "ASC" }])
+      .where((u) => u.members.any())
+      .orderBy((u) => [u.name])
       .findMany();
     expect(withMembers.map((row) => row.name)).toEqual(["Alpha"]);
 
-    const withoutMembers = await teams().whereMissing("members").findMany();
+    const withoutMembers = await teams()
+      .where((u) => u.members.none())
+      .findMany();
     expect(withoutMembers.map((row) => row.name)).toEqual(["Beta"]);
   });
 
@@ -608,8 +582,8 @@ describe("relations", () => {
     `;
 
     const rows = await users()
-      .withCount("posts", (posts) => posts.where({ title: "First" }))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .withCount("posts", (posts) => posts.where((u) => u.title.eq("First")))
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(rows.map((row) => row.posts_count)).toEqual([1, 0]);
@@ -674,7 +648,7 @@ describe("relations", () => {
     expect(rows[0]?.posts).toHaveLength(1);
   });
 
-  test("whereEvery matches parents whose related rows all match", async () => {
+  test("all matches parents whose related rows all match", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace'), (3, 'Linus')`;
     await sql`
       INSERT INTO posts (id, user_id, title)
@@ -682,61 +656,20 @@ describe("relations", () => {
     `;
 
     const rows = await users()
-      .whereEvery("posts", (posts) => posts.where({ title: "First" }))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.posts.all((u) => u.title.eq("First")))
+      .orderBy((u) => [u.id])
       .findMany();
 
     // Ada has "Second", Grace has "Third"; Linus has no posts (vacuously true).
     expect(rows.map((row) => row.id)).toEqual([3]);
   });
 
-  test("include accepts declarative refinement options", async () => {
+  test("all without a refinement is a no-op", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
-    await sql`
-      INSERT INTO posts (id, user_id, title)
-      VALUES (10, 1, 'First'), (11, 1, 'Second')
-    `;
 
     const rows = await users()
-      .include("posts", {
-        where: { title: "First" },
-        orderBy: [{ column: "id", direction: "ASC" }],
-        take: 1,
-        select: ["id", "title"],
-      })
+      .where((u) => u.posts.all())
       .findMany();
-
-    expect(rows[0]?.posts).toEqual([{ id: 10, title: "First", comments: [], tags: [] }]);
-  });
-
-  test("innerJoin and leftJoin nest the right row", async () => {
-    await sql`INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')`;
-    await sql`
-      INSERT INTO posts (id, user_id, title, published)
-      VALUES (10, 1, 'First', true)
-    `;
-
-    const inner = await users()
-      .innerJoin("posts", PostSchema, sql`"posts"."user_id" = "users"."id"`)
-      .findMany();
-
-    expect(inner).toHaveLength(1);
-    expect(inner[0]?.name).toBe("Ada");
-    expect(inner[0]?.posts.title).toBe("First");
-
-    const left = await users()
-      .leftJoin("posts", PostSchema, sql`"posts"."user_id" = "users"."id"`)
-      .orderByRaw(sql`"users"."id" ASC`)
-      .findMany();
-
-    expect(left[0]?.posts.title).toBe("First");
-    expect(left[1]?.posts).toBeNull();
-  });
-
-  test("whereEvery without a refinement is a no-op", async () => {
-    await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
-
-    const rows = await users().whereEvery("posts").findMany();
     expect(rows).toHaveLength(1);
   });
 
@@ -753,44 +686,6 @@ describe("relations", () => {
     expect(rows[0]?.posts).toHaveLength(1);
   });
 
-  test("multiple joins and aliases nest every right row", async () => {
-    await sql`INSERT INTO users (id, name) VALUES (1, 'Ada'), (2, 'Grace')`;
-    await sql`
-      INSERT INTO posts (id, user_id, title, published)
-      VALUES (10, 1, 'First', true), (11, 2, 'Second', true), (12, 1, 'Third', true)
-    `;
-
-    const rows = await db
-      .table("users", UserSchema)
-      .innerJoin("posts", PostSchema, sql`"posts"."user_id" = "users"."id"`)
-      .innerJoin(
-        "other_posts",
-        PostSchema,
-        sql`"other_posts"."user_id" = "users"."id" AND "other_posts"."id" = 12`,
-        {
-          table: "posts",
-          alias: "other_posts",
-        }
-      )
-      .whereRaw(sql`"users"."id" = 1 AND "posts"."id" = 10`)
-      .findMany();
-
-    expect(rows).toHaveLength(1);
-    expect(rows[0]?.posts.title).toBe("First");
-    expect(rows[0]?.other_posts.title).toBe("Third");
-
-    const aliased = await db
-      .table("users", UserSchema)
-      .innerJoin("manager", UserSchema, sql`"manager"."id" = "users"."id"`, {
-        table: "users",
-        alias: "manager",
-      })
-      .whereRaw(sql`"users"."id" = 1`)
-      .findMany();
-
-    expect(aliased[0]?.manager.name).toBe("Ada");
-  });
-
   test("through relations load, count, and filter", async () => {
     await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
     await sql`
@@ -804,9 +699,9 @@ describe("relations", () => {
     `;
 
     const included = await posts()
-      .include("tags", (tags) => tags.orderBy([{ column: "id", direction: "ASC" }]))
+      .include("tags", (tags) => tags.orderBy((u) => [u.id]))
       .withCount("tags")
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(included[0]?.tags.map((tag) => tag.name)).toEqual(["typescript", "postgres"]);
@@ -814,35 +709,35 @@ describe("relations", () => {
     expect(included[1]?.tags.map((tag) => tag.name)).toEqual(["postgres"]);
 
     const limited = await posts()
-      .include("tags", (tags) => tags.orderBy([{ column: "id", direction: "DESC" }]).take(1))
-      .where({ id: 10 })
+      .include("tags", (tags) => tags.orderBy((u) => [u.id.desc()]).take(1))
+      .where((u) => u.id.eq(10))
       .findMany();
 
     expect(limited[0]?.tags.map((tag) => tag.id)).toEqual([2]);
 
     const filtered = await posts()
-      .whereRelated("tags", (tags) => tags.where({ name: "typescript" }))
+      .where((u) => u.tags.any((u) => u.name.eq("typescript")))
       .findMany();
 
     expect(filtered.map((post) => post.id)).toEqual([10]);
 
     const counted = await posts()
-      .withCount("tags", (tags) => tags.where({ name: "postgres" }))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .withCount("tags", (tags) => tags.where((u) => u.name.eq("postgres")))
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(counted.map((post) => post.tags_count)).toEqual([1, 1, 0]);
 
     const missing = await posts()
-      .whereMissing("tags")
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.tags.none())
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(missing.map((post) => post.id)).toEqual([12]);
 
     const every = await posts()
-      .whereEvery("tags", (tags) => tags.where({ name: "postgres" }))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.tags.all((u) => u.name.eq("postgres")))
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(every.map((post) => post.id)).toEqual([11, 12]);
@@ -862,7 +757,7 @@ describe("relations", () => {
     await sql`INSERT INTO post_tags (post_id, tag_id) VALUES (10, 1)`;
 
     const rows = await users()
-      .include("posts", (posts) => posts.orderBy([{ column: "id", direction: "ASC" }]))
+      .include("posts", (posts) => posts.orderBy((u) => [u.id]))
       .findMany();
 
     expect(rows[0]?.posts[0]?.comments.map((comment) => comment.body)).toEqual(["one", "two"]);
@@ -898,13 +793,13 @@ describe("relations", () => {
     expect(direct[0]?.posts_avg_id).toBe(11);
 
     const filtered = await users()
-      .withAggregate("posts", { count: true }, (posts) => posts.where({ title: "First" }))
+      .withAggregate("posts", { count: true }, (posts) => posts.where((u) => u.title.eq("First")))
       .findMany();
 
     expect(filtered[0]?.posts_count).toBe(1);
 
     const through = await posts()
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .withAggregate("tags", { count: true, min: ["id"], max: ["id"] })
       .findMany();
 
@@ -954,32 +849,6 @@ describe("relations", () => {
     );
   });
 
-  test("joins can map and decode right-side columns", async () => {
-    const PostJoinSchema = z.object({
-      id: z.number(),
-      headline: z.string(),
-      published: z.boolean(),
-    });
-
-    await sql`INSERT INTO users (id, name) VALUES (1, 'Ada')`;
-    await sql`
-      INSERT INTO posts (id, user_id, title, published)
-      VALUES (10, 1, 'First', true)
-    `;
-
-    const rows = await users()
-      .innerJoin("posts", PostJoinSchema, sql`"posts"."user_id" = "users"."id"`, {
-        columnMap: { headline: "title" },
-        columnCodecs: {
-          headline: { decode: (value) => `decoded:${String(value)}` },
-        },
-      })
-      .whereRaw(sql`"users"."id" = 1`)
-      .findMany();
-
-    expect(rows[0]?.posts.headline).toBe("decoded:First");
-  });
-
   test("relation column maps and codecs apply to includes and counts", async () => {
     const TagMapSchema = z.object({
       id: z.number(),
@@ -1018,19 +887,19 @@ describe("relations", () => {
     expect(rows[0]?.tags_count).toBe(1);
 
     const [aggregated] = await postsMapped
-      .where({ id: 10 })
+      .where((u) => u.id.eq(10))
       .withAggregate("tags", { min: ["label"] })
       .findMany();
     expect(aggregated?.tags_min_label).toBe("mapped:typescript");
 
     const related = await postsMapped
-      .whereRelated("tags", (tags) => tags.where({ label: "typescript" }))
+      .where((u) => u.tags.any((u) => u.label.eq("typescript")))
       .findMany();
     expect(related.map((post) => post.id)).toEqual([10]);
 
     const missing = await postsMapped
-      .whereMissing("tags")
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.tags.none())
+      .orderBy((u) => [u.id])
       .findMany();
     expect(missing.map((post) => post.id)).toEqual([11]);
   });

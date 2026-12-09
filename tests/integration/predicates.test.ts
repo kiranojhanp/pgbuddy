@@ -167,8 +167,8 @@ describe("predicates", () => {
 
   test("repeated where calls are combined with AND", async () => {
     const rows = await users()
-      .where({ status: "active" })
-      .where({ email: "ada@example.com" })
+      .where((u) => u.status.eq("active"))
+      .where((u) => u.email.eq("ada@example.com"))
       .findMany();
 
     expect(rows).toHaveLength(1);
@@ -177,7 +177,7 @@ describe("predicates", () => {
 
   test("predicates compose with object conditions", async () => {
     const rows = await users()
-      .where({ status: "active" })
+      .where((u) => u.status.eq("active"))
       .where(or(eq("email", "ada@example.com"), eq("email", "linus@corp.com")))
       .findMany();
 

@@ -70,7 +70,7 @@ describe("insertFrom", () => {
       columns: ["id", "email", "state"],
     });
 
-    const found = await users.where({ state: "active" }).findFirst();
+    const found = await users.where((u) => u.state.eq("active")).findFirst();
     expect(found?.id).toBe(3);
   });
 });

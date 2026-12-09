@@ -514,11 +514,12 @@ export class LinqAggregateQuery<T extends Row> {
     }
 
     const rows = await this.table.executeAggregate(this.state.expressions);
-    const row = rows[0] ?? {};
+    const row = rows[0] ?? [];
     const output: Record<string, unknown> = {};
-    for (const spec of specs) {
-      output[spec.alias] = spec.decoder ? spec.decoder(row[spec.output]) : row[spec.output];
-    }
+    specs.forEach((spec, index) => {
+      const value = row[index];
+      output[spec.alias] = spec.decoder ? spec.decoder(value) : value;
+    });
     return output as WholeAggregateValues<TResult>;
   }
 }
@@ -552,31 +553,24 @@ export class LinqGroupedResult<T extends Row, Result, Shape = Result> {
   orderBy(
     selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
   ): LinqGroupedResult<T, Result, Shape> {
-    return this.withOrder(selector, false);
-  }
-
-  orderByDescending(
-    selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
-  ): LinqGroupedResult<T, Result, Shape> {
-    return this.withOrder(selector, true);
+    return this.withOrder(selector);
   }
 
   private withOrder(
-    selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[],
-    descending: boolean
+    selector: (r: GroupResultProxy<Shape>) => AggregateSortInput | readonly AggregateSortInput[]
   ): LinqGroupedResult<T, Result, Shape> {
     const proxy = makeResultProxy<Shape>(this.specs);
     const value = selector(proxy);
     const entries = (Array.isArray(value) ? value : [value]).map((entry) => {
       const sort = isAggregate(entry)
-        ? makeSort(entry.alias, descending ? "DESC" : "ASC")
+        ? makeSort(entry.alias, "ASC")
         : isAggregateSort(entry)
           ? entry
           : undefined;
       if (!sort) {
         throw new Error("Group ORDER BY must use an aggregate or key sort term");
       }
-      return descending ? makeSort(sort.alias, "DESC", sort.nulls) : sort;
+      return sort;
     });
     return new LinqGroupedResult(
       this.table,
@@ -622,92 +616,8 @@ export class LinqGroupedQuery<T extends Row, K> {
     private readonly fields: ReadonlySet<string>,
     private readonly createRowProxy: (fields: ReadonlySet<string>) => RowProxy<T>,
     private readonly state: GroupState = { expressions: {}, decoders: {}, next: 0 },
-    private readonly havingExpr?: HavingExpr,
-    private readonly order: readonly AggregateSort[] = [],
     private readonly columnMap?: Readonly<Record<string, string>>
   ) {}
-
-  private nextQuery(
-    havingExpr: HavingExpr | undefined,
-    order: readonly AggregateSort[]
-  ): LinqGroupedQuery<T, K> {
-    return new LinqGroupedQuery(
-      this.table,
-      this.keyFields,
-      this.key,
-      this.fields,
-      this.createRowProxy,
-      this.state,
-      havingExpr,
-      order,
-      this.columnMap
-    );
-  }
-
-  /** @deprecated Select first, then call having() on the projected result. */
-  having(predicate: (g: GroupProxy<T, K>) => HavingExpr): LinqGroupedQuery<T, K> {
-    const sql = this.table.getSql();
-    const proxy = makeGroupProxy(
-      this.state,
-      this.key,
-      this.fields,
-      this.createRowProxy,
-      sql,
-      this.columnMap
-    );
-    return this.nextQuery(predicate(proxy), this.order);
-  }
-
-  /** @deprecated Select first, then call orderBy() on the projected result. */
-  orderBy(
-    selector: (g: GroupProxy<T, K>) => AggregateSortInput | readonly AggregateSortInput[]
-  ): LinqGroupedQuery<T, K> {
-    const sql = this.table.getSql();
-    const proxy = makeGroupProxy(
-      this.state,
-      this.key,
-      this.fields,
-      this.createRowProxy,
-      sql,
-      this.columnMap
-    );
-    const value = selector(proxy);
-    const entries = (Array.isArray(value) ? value : [value]).map((entry) =>
-      isAggregate(entry) ? makeSort(entry.alias, "ASC") : entry
-    );
-    if (!entries.every(isAggregateSort)) {
-      throw new Error("Group ORDER BY must use an aggregate sort term");
-    }
-    return this.nextQuery(this.havingExpr, [...this.order, ...entries]);
-  }
-
-  /** @deprecated Select first, then call orderByDescending() on the projected result. */
-  orderByDescending(
-    selector: (g: GroupProxy<T, K>) => AggregateSortInput | readonly AggregateSortInput[]
-  ): LinqGroupedQuery<T, K> {
-    const sql = this.table.getSql();
-    const proxy = makeGroupProxy(
-      this.state,
-      this.key,
-      this.fields,
-      this.createRowProxy,
-      sql,
-      this.columnMap
-    );
-    const value = selector(proxy);
-    const entries = (Array.isArray(value) ? value : [value]).map((entry) => {
-      const sort = isAggregate(entry)
-        ? makeSort(entry.alias, "DESC")
-        : isAggregateSort(entry)
-          ? entry
-          : undefined;
-      if (!sort) {
-        throw new Error("Group ORDER BY must use an aggregate sort term");
-      }
-      return makeSort(sort.alias, "DESC", sort.nulls);
-    });
-    return this.nextQuery(this.havingExpr, [...this.order, ...entries]);
-  }
 
   select<TResult extends Record<string, unknown>>(
     selector: (g: GroupProxy<T, K>) => TResult
@@ -740,9 +650,7 @@ export class LinqGroupedQuery<T extends Row, K> {
       this.keyFields,
       specs,
       this.state.expressions,
-      this.state,
-      this.havingExpr,
-      this.order
+      this.state
     );
   }
 }

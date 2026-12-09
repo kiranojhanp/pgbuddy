@@ -50,22 +50,11 @@ describe("Table - update and delete", () => {
   test("update modifies matching records and returns them", async () => {
     const updated = await db
       .table("users", UserSchema)
-      .where({ email: "ada@example.com" })
+      .where((u) => u.email.eq("ada@example.com"))
       .update({ status: "inactive" });
 
     expect(updated).toHaveLength(1);
     expect(updated[0].status).toBe("inactive");
-  });
-
-  test("update respects select projection", async () => {
-    const updated = await db
-      .table("users", UserSchema)
-      .where({ email: "ada@example.com" })
-      .select(["id", "status"])
-      .update({ status: "inactive" });
-
-    expect(updated[0].status).toBe("inactive");
-    expect("email" in updated[0]).toBe(false);
   });
 
   test("update without where throws", async () => {
@@ -76,7 +65,7 @@ describe("Table - update and delete", () => {
     await expect(
       db
         .table("users", UserSchema)
-        .where({ email: "ada@example.com" })
+        .where((u) => u.email.eq("ada@example.com"))
         .update({} as Partial<User>)
     ).rejects.toThrow();
   });
@@ -84,23 +73,13 @@ describe("Table - update and delete", () => {
   test("delete removes matching records and returns them", async () => {
     const deleted = await db
       .table("users", UserSchema)
-      .where({ email: "ada@example.com" })
+      .where((u) => u.email.eq("ada@example.com"))
       .delete();
 
     expect(deleted).toHaveLength(1);
 
     const remaining = await db.table("users", UserSchema).count();
     expect(remaining).toBe(1);
-  });
-
-  test("delete respects select projection", async () => {
-    const deleted = await db
-      .table("users", UserSchema)
-      .where({ email: "ada@example.com" })
-      .select(["id"])
-      .delete();
-
-    expect("email" in deleted[0]).toBe(false);
   });
 
   test("delete without where throws", async () => {

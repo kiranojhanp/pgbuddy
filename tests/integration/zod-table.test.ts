@@ -76,9 +76,11 @@ describe("ZodTable", () => {
       last_login: null,
     });
 
-    const updated = await users.where({ id: 3 }).update({
-      status: "inactive",
-    });
+    const updated = await users
+      .where((u) => u.id.eq(3))
+      .update({
+        status: "inactive",
+      });
 
     expect(updated[0].status).toBe("inactive");
   });
@@ -86,13 +88,9 @@ describe("ZodTable", () => {
   test("where validates keys and values", async () => {
     const users = db.table("users", UserSchema);
 
-    expect(() => users.where({ missing: "nope" } as unknown as Record<string, string>)).toThrow(
+    expect(() => users.where((u) => u.missing.eq("nope"))).toThrow(
       Errors.WHERE.INVALID_FIELD("missing")
     );
-
-    expect(() =>
-      users.where({ id: "nope" } as unknown as Partial<z.infer<typeof UserSchema>>)
-    ).toThrow(QueryError);
   });
 
   test("advanced where validates IN values", async () => {
@@ -121,8 +119,8 @@ describe("ZodTable", () => {
     ]);
 
     const rows = await users
-      .select(["id", "email"])
-      .orderBy([{ column: "id", direction: "DESC" }])
+      .orderBy((u) => u.id.desc())
+      .select((u) => ({ id: u.id, email: u.email }))
       .skip(0)
       .take(1)
       .findMany();
@@ -130,16 +128,16 @@ describe("ZodTable", () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].id).toBe(11);
 
-    const first = await users.orderBy([{ column: "id", direction: "ASC" }]).findFirst();
+    const first = await users.orderBy((u) => [u.id]).findFirst();
     expect(first?.id).toBe(10);
 
-    const unique = await users.where({ id: 10 }).findUnique();
+    const unique = await users.where((u) => u.id.eq(10)).findUnique();
     expect(unique?.email).toBe("a@example.com");
 
     const total = await users.count();
     expect(total).toBe(2);
 
-    const deleted = await users.where({ id: 11 }).delete();
+    const deleted = await users.where((u) => u.id.eq(11)).delete();
     expect(deleted).toHaveLength(1);
     expect(deleted[0].id).toBe(11);
   });
@@ -174,8 +172,8 @@ describe("ZodTable", () => {
 
   test("where rejects undefined values in object filters", () => {
     const users = db.table("users", UserSchema);
-    expect(() => users.where({ email: undefined as unknown as string })).toThrow(
-      Errors.WHERE.INVALID_FIELD("email")
+    expect(() => users.where((u) => u.email.eq(undefined as unknown as string))).toThrow(
+      QueryError
     );
   });
 
@@ -197,7 +195,7 @@ describe("ZodTable", () => {
 
     await expect(
       users
-        .where({ id: 40 })
+        .where((u) => u.id.eq(40))
         .update({ unknown: "nope" } as unknown as Partial<z.input<typeof UserSchema>>)
     ).rejects.toThrow(QueryError);
   });
@@ -232,75 +230,6 @@ describe("ZodTable", () => {
 
     expect(results).toHaveLength(1);
     expect(results[0].id).toBe(50);
-  });
-
-  describe("projection and sorting validation", () => {
-    test("select rejects columns outside the schema", () => {
-      const users = db.table("users", UserSchema);
-      const invalid = ["password_hash"] as unknown as Array<keyof z.infer<typeof UserSchema>>;
-
-      expect(() => users.select(invalid)).toThrow(Errors.SELECT.INVALID_COLUMNS("password_hash"));
-    });
-
-    test("select allows '*' and schema columns", async () => {
-      const users = db.table("users", UserSchema);
-      await users.create({
-        id: 50,
-        email: "projection@example.com",
-        status: "active",
-        last_login: null,
-      });
-
-      const all = await users.select(["*"]).where({ id: 50 }).findMany();
-      expect(all[0]?.email).toBe("projection@example.com");
-
-      const projected = await users.select(["email"]).where({ id: 50 }).findMany();
-      expect(projected[0]?.email).toBe("projection@example.com");
-      expect("id" in (projected[0] ?? {})).toBe(false);
-    });
-
-    test("orderBy rejects columns outside the schema", () => {
-      const users = db.table("users", UserSchema);
-      const invalid = [{ column: "password_hash", direction: "ASC" }] as unknown as Array<{
-        column: keyof z.infer<typeof UserSchema>;
-        direction: "ASC" | "DESC";
-      }>;
-
-      expect(() => users.orderBy(invalid)).toThrow(Errors.SELECT.INVALID_COLUMNS("password_hash"));
-    });
-
-    test("orderBy validates direction eagerly", () => {
-      const users = db.table("users", UserSchema);
-      const invalid = [{ column: "id", direction: "UP" }] as unknown as Array<{
-        column: keyof z.infer<typeof UserSchema>;
-        direction: "ASC" | "DESC";
-      }>;
-
-      expect(() => users.orderBy(invalid)).toThrow(Errors.WHERE.INVALID_SORT);
-    });
-
-    test("select and orderBy reject non-array input", () => {
-      const users = db.table("users", UserSchema);
-
-      expect(() =>
-        users.select("email" as unknown as Array<keyof z.infer<typeof UserSchema>>)
-      ).toThrow(Errors.SELECT.INVALID_COLUMNS("email"));
-
-      expect(() => users.orderBy("email" as unknown as [])).toThrow(
-        Errors.SELECT.INVALID_SORT_SPEC
-      );
-    });
-  });
-
-  test("where rejects non-object conditions", () => {
-    const users = db.table("users", UserSchema);
-
-    expect(() => users.where(null as unknown as Partial<z.infer<typeof UserSchema>>)).toThrow(
-      Errors.WHERE.INVALID_CONDITIONS
-    );
-    expect(() => users.where(new Date() as unknown as Partial<z.infer<typeof UserSchema>>)).toThrow(
-      Errors.WHERE.INVALID_CONDITIONS
-    );
   });
 
   test("where rejects invalid array entries", () => {
@@ -418,11 +347,14 @@ describe("ZodTable", () => {
       last_login: null,
     });
 
-    const distinctRows = await users.select(["status"]).distinct().findMany();
+    const distinctRows = await users
+      .select((u) => ({ status: u.status }))
+      .distinct()
+      .findMany();
     expect(distinctRows.length).toBeGreaterThan(0);
 
     const cursorRows = await users
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .cursor({ id: 0 })
       .findMany();
     expect(cursorRows.length).toBeGreaterThan(0);
@@ -443,14 +375,20 @@ describe("ZodTable", () => {
       last_login: null,
     });
 
-    await expect(users.where({ id: 100 }).exists()).resolves.toBe(true);
-    await expect(users.where({ id: 999 }).exists()).resolves.toBe(false);
+    await expect(users.where((u) => u.id.eq(100)).exists()).resolves.toBe(true);
+    await expect(users.where((u) => u.id.eq(999)).exists()).resolves.toBe(false);
 
-    const aggregate = await users.aggregate({ count: true, countDistinct: ["status"] });
+    const aggregate = await users.aggregate((a) => ({
+      count: a.count(),
+      distinct: a.countDistinct((u) => u.status),
+    }));
     expect(aggregate.count).toBeGreaterThanOrEqual(2);
-    expect(aggregate.countDistinct.status).toBeGreaterThanOrEqual(2);
+    expect(aggregate.distinct).toBeGreaterThanOrEqual(2);
 
-    const ordered = await users.orderByRaw(sql`lower(email) ASC`).select(["email"]).findMany();
+    const ordered = await users
+      .orderByRaw(sql`lower(email) ASC`)
+      .select((u) => ({ email: u.email }))
+      .findMany();
     const emails = ordered.map((row) => row.email);
     expect(emails).toEqual([...emails].sort());
   });
@@ -465,11 +403,11 @@ describe("ZodTable", () => {
     });
 
     const updated = await users
-      .where({ id: 102 })
+      .where((u) => u.id.eq(102))
       .update({ status: "inactive" }, { returning: false });
     expect(updated).toBe(1);
 
-    const deleted = await users.where({ id: 102 }).delete({ returning: false });
+    const deleted = await users.where((u) => u.id.eq(102)).delete({ returning: false });
     expect(deleted).toBe(1);
   });
 
@@ -525,7 +463,7 @@ describe("ZodTable", () => {
     );
 
     expect(rows).toHaveLength(2);
-    expect((await users.where({ id: 104 }).findFirst())?.status).toBe("inactive");
+    expect((await users.where((u) => u.id.eq(104)).findFirst())?.status).toBe("inactive");
   });
 
   test("computed fields compose with schema validation", async () => {
@@ -546,7 +484,7 @@ describe("ZodTable", () => {
     expect(rows.some((row) => row.lowerEmail === "computed@example.com")).toBe(true);
 
     const first = await users
-      .where({ id: 110 })
+      .where((u) => u.id.eq(110))
       .findFirst({ computed: { upperEmail: sqlExpr<string>(sql`upper(email)`) } });
     expect(first?.upperEmail).toBe("COMPUTED@EXAMPLE.COM");
   });
@@ -561,9 +499,9 @@ describe("ZodTable", () => {
     });
 
     const rows = await users
+      .where((u) => u.id.eq(111))
+      .orderBy((u) => u.id)
       .selectExpr({ lowerEmail: sqlExpr<string>(sql`lower(email)`) })
-      .where({ id: 111 })
-      .orderBy([{ column: "id", direction: "ASC" }])
       .findMany();
 
     expect(rows[0]?.lowerEmail).toBe("chain@example.com");
@@ -584,7 +522,7 @@ describe("ZodTable", () => {
     expect(created.lowerEmail).toBe("computedwrite@example.com");
 
     const [updated] = await users
-      .where({ id: 120 })
+      .where((u) => u.id.eq(120))
       .update(
         { status: "inactive" },
         { computed: { upperStatus: sqlExpr<string>(sql`upper(status)`) } }
@@ -609,8 +547,9 @@ describe("ZodTable", () => {
     });
 
     const rows = await users
-      .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
-      .orderBy([{ column: "status", direction: "ASC" }])
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, count: g.count() }))
+      .orderBy((r) => r.status.asc())
       .findMany();
 
     expect(rows.length).toBeGreaterThan(0);

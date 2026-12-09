@@ -40,9 +40,7 @@ async function check() {
   const rows = await posts.include("tags").withCount("tags").findMany();
   const _rows: Array<Post & { tags: Tag[]; tags_count: number }> = rows;
 
-  const filtered = await posts
-    .whereRelated("tags", (tags) => tags.where({ name: "typescript" }))
-    .findMany();
+  const filtered = await posts.where((p) => p.tags.any((t) => t.name.eq("typescript"))).findMany();
   const _filtered: Array<Post & { tags?: Tag[]; tags_count?: number }> = filtered;
 
   return [_rows, _filtered];

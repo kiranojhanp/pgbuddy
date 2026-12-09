@@ -96,8 +96,8 @@ async function check() {
   const refined = await users
     .include("posts", (posts) =>
       posts
-        .where({ title: "x" })
-        .orderBy([{ column: "id", direction: "DESC" }])
+        .where((r) => r.title.eq("x"))
+        .orderBy((r) => r.id.desc())
         .take(5)
     )
     .findMany();
@@ -111,10 +111,10 @@ async function check() {
   const selected = await users
     .include("posts", (posts) =>
       posts
-        .where({ title: "x" })
-        .orderBy([{ column: "id", direction: "DESC" }])
+        .where((r) => r.title.eq("x"))
+        .orderBy((r) => r.id.desc())
         .take(5)
-        .select(["id", "title"])
+        .select((r) => ({ id: r.id, title: r.title }))
     )
     .findMany();
   const _selected: Array<{
@@ -128,7 +128,7 @@ async function check() {
 
   // Selecting the foreign key keeps it in the result type.
   const selectedForeignKey = await users
-    .include("posts", (posts) => posts.select(["id", "user_id"]))
+    .include("posts", (posts) => posts.select((r) => ({ id: r.id, user_id: r.user_id })))
     .findMany();
   const _selectedForeignKey: Array<{
     id: number;
@@ -138,7 +138,7 @@ async function check() {
 
   // To-one refinement narrowing keeps nullability.
   const selectedAuthor = await posts
-    .include("author", (author) => author.select(["id", "name"]))
+    .include("author", (author) => author.select((r) => ({ id: r.id, name: r.name })))
     .findMany();
   const _selectedAuthor: Array<{
     id: number;
@@ -147,17 +147,11 @@ async function check() {
     author: { id: number; name: string } | null;
   }> = selectedAuthor;
 
-  const optionsSelected = await users
-    .include("posts", { where: { title: "x" }, select: ["id", "title"], take: 1 })
-    .findMany();
-  const _optionsSelected: Array<{
-    id: number;
-    name: string;
-    posts: Array<{ id: number; title: string }>;
-  }> = optionsSelected;
-
   // Auto-selected local keys stay out of the result type.
-  const projected = await users.select(["name"]).include("posts").findMany();
+  const projected = await users
+    .select((u) => ({ name: u.name }))
+    .include("posts")
+    .findMany();
   const _projected: Array<{
     name: string;
     posts: Array<{ id: number; user_id: number; title: string }>;
@@ -183,35 +177,35 @@ async function check() {
   }> = countedIncluded;
 
   // Relation filters return the parent shape unchanged.
-  const related = await users
-    .whereRelated("posts", (posts) => posts.where({ title: "x" }))
-    .findMany();
+  const related = await users.where((u) => u.posts.any((p) => p.title.eq("x"))).findMany();
   const _related: Array<{ id: number; name: string }> = related;
 
   const relatedChained = await users
-    .whereRelated("posts", (posts) => posts.where({ title: "x" }).where({ id: 1 }))
-    .where({ name: "Ada" })
+    .where((u) => u.posts.any((p) => p.title.eq("x").and(p.id.eq(1))))
+    .where((u) => u.name.eq("Ada"))
     .findMany();
   const _relatedChained: Array<{ id: number; name: string }> = relatedChained;
 
-  const missing = await users.whereMissing("posts").findMany();
+  const missing = await users.where((u) => u.posts.none()).findMany();
   const _missing: Array<{ id: number; name: string }> = missing;
 
   // @ts-expect-error - "comments" is not a configured relation
-  users.whereRelated("comments");
+  users.where((u) => u.comments.any());
 
   // @ts-expect-error - "comments" is not a configured relation
-  users.whereMissing("comments");
+  users.where((u) => u.comments.none());
 
   // @ts-expect-error - "comments" is not a configured relation
   users.withCount("comments");
 
   // Invalid refinement fields and selections are rejected.
-  // @ts-expect-error - "missing" is not a column on the related schema
-  users.include("posts", (posts) => posts.where({ missing: true }));
+  users.include("posts", (posts) =>
+    // @ts-expect-error - "missing" is not a column on the related schema
+    posts.where((p) => p.missing.eq(true))
+  );
 
   // @ts-expect-error - "missing" is not a column on the related schema
-  users.include("posts", (posts) => posts.select(["missing"]));
+  users.include("posts", (posts) => posts.select((r) => ({ missing: r.missing })));
 
   // @ts-expect-error - direction must be ASC or DESC
   users.include("posts", (posts) => posts.orderBy([{ column: "id", direction: "UP" }]));

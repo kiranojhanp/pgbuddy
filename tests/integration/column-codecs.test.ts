@@ -66,7 +66,9 @@ describe("column codecs", () => {
     expect(raw[0]?.price_cents).toBe(150);
     expect(JSON.parse(raw[0]?.metadata ?? "{}")).toEqual({ color: "red" });
 
-    const equality = await products().where({ price: 1.5 }).findMany();
+    const equality = await products()
+      .where((u) => u.price.eq(1.5))
+      .findMany();
     expect(equality.map((row) => row.id)).toEqual([1]);
 
     const comparison = await products()
@@ -75,7 +77,7 @@ describe("column codecs", () => {
     expect(comparison.map((row) => row.id)).toEqual([1]);
 
     const [updated] = await products()
-      .where({ id: 1 })
+      .where((u) => u.id.eq(1))
       .update({ price: 2, metadata: { color: "blue" } });
     expect(updated?.price).toBe(2);
     expect(updated?.metadata).toEqual({ color: "blue" });
@@ -87,7 +89,7 @@ describe("column codecs", () => {
     expect(many.map((row) => row.price)).toEqual([3, 4]);
 
     const cursor = await products()
-      .orderBy([{ column: "price", direction: "ASC" }])
+      .orderBy((u) => [u.price])
       .cursor({ price: 2 })
       .findMany();
     expect(cursor.map((row) => row.id)).toEqual([2, 3]);

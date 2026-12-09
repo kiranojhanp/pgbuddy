@@ -78,7 +78,10 @@ describe("Table - where operators", () => {
   });
 
   test("simple equality filter", async () => {
-    const users = await db.table("users", UserSchema).where({ status: "inactive" }).findMany();
+    const users = await db
+      .table("users", UserSchema)
+      .where((u) => u.status.eq("inactive"))
+      .findMany();
 
     expect(users).toHaveLength(1);
     expect(users[0].email).toBe("linus@corp.com");

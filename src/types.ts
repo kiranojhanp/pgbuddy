@@ -270,34 +270,6 @@ export type ComputedOptions<
 };
 
 /**
- * Aggregations supported by `aggregate()`.
- */
-export type AggregateOptions<T extends Row> = {
-  count?: boolean;
-  countDistinct?: readonly (keyof T & string)[];
-  sum?: readonly (keyof T & string)[];
-  sumInt?: readonly (keyof T & string)[];
-  avg?: readonly (keyof T & string)[];
-  min?: readonly (keyof T & string)[];
-  max?: readonly (keyof T & string)[];
-};
-
-/**
- * Result of `aggregate()`. Counts are numbers; `sum`/`avg` are numbers or
- * null; `min`/`max` keep the database value.
- */
-export type AggregateResult = {
-  count?: number;
-  countDistinct: Record<string, number>;
-  sum: Record<string, number | null>;
-  /** Integer/bigint sums. Always nullable because SUM over zero rows is NULL. */
-  sumInt: Record<string, bigint | null>;
-  avg: Record<string, number | null>;
-  min: Record<string, unknown>;
-  max: Record<string, unknown>;
-};
-
-/**
  * Options for `createMany`.
  */
 export type CreateManyOptions = {

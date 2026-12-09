@@ -123,10 +123,14 @@ describe("validation adapter table", () => {
     });
     expect(created).toEqual({ id: 1, email: "ada@example.com", status: "active" });
 
-    const found = await users().where({ email: "ada@example.com" }).findFirst();
+    const found = await users()
+      .where((u) => u.email.eq("ada@example.com"))
+      .findFirst();
     expect(found?.id).toBe(1);
 
-    const [updated] = (await users().where({ id: 1 }).update({ status: "inactive" })) as User[];
+    const [updated] = (await users()
+      .where((u) => u.id.eq(1))
+      .update({ status: "inactive" })) as User[];
     expect(updated?.status).toBe("inactive");
 
     const multiple = await users().createMany([
@@ -153,73 +157,24 @@ describe("validation adapter table", () => {
     ).rejects.toThrow(QueryError);
   });
 
-  test("supports aggregates, grouping, computed fields, joins, and omit", async () => {
+  test("supports computed fields and omit", async () => {
     await users().createMany([
       { id: 1, email: "ada@example.com", status: "active" },
       { id: 2, email: "grace@example.com", status: "active" },
       { id: 3, email: "linus@example.com", status: "inactive" },
     ]);
 
-    const totals = await users().aggregate({ count: true, countDistinct: ["status"] });
-    expect(totals.count).toBe(3);
-    expect(totals.countDistinct.status).toBe(2);
-
-    const grouped = await users()
-      .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
-      .orderBy([{ column: "status", direction: "ASC" }])
-      .findMany();
-    expect(grouped).toEqual([
-      { status: "active", count: 2 },
-      { status: "inactive", count: 1 },
-    ]);
-
-    const filtered = await users()
-      .groupBy(["status"], {
-        activeCount: db.filtered(sqlExpr<number>(sql`count(*)`), sql`status = ${"active"}`),
-      })
-      .orderBy([{ column: "status", direction: "ASC" }])
-      .findMany();
-    expect(
-      filtered.map((row) => ({ status: row.status, activeCount: Number(row.activeCount) }))
-    ).toEqual([
-      { status: "active", activeCount: 2 },
-      { status: "inactive", activeCount: 0 },
-    ]);
-
-    const having = await users()
-      .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
-      .having({ count: { gt: 1 } })
-      .findMany();
-    expect(having).toEqual([{ status: "active", count: 2 }]);
-
-    const groupedExpr = await users()
-      .groupByExpr(
-        { statusLower: sqlExpr<string>(sql`lower(status)`) },
-        { count: sqlExpr<number>(sql`count(*)::int`) }
-      )
-      .having({ count: { gt: 1 } })
-      .findMany();
-    expect(groupedExpr).toEqual([{ statusLower: "active", count: 2 }]);
-
     const computed = await users()
-      .where({ id: 1 })
+      .where((u) => u.id.eq(1))
       .selectExpr({ lowerEmail: sqlExpr<string>(sql`lower(email)`) })
       .findMany();
     expect(computed[0]?.lowerEmail).toBe("ada@example.com");
 
-    const omitted = await users().omit(["email"]).where({ id: 1 }).findMany();
-    expect(omitted[0]).not.toHaveProperty("email");
-
-    const joined = await users()
-      .innerJoin("manager", {
-        table: "users",
-        alias: "manager",
-        columns: ["id", "email", "status"],
-        on: sql`"manager"."id" = "users"."id"`,
-      })
-      .whereRaw(sql`"users"."id" = 1`)
+    const omitted = await users()
+      .omit(["email"])
+      .where((u) => u.id.eq(1))
       .findMany();
-    expect(joined[0]?.manager.email).toBe("ada@example.com");
+    expect(omitted[0]).not.toHaveProperty("email");
   });
 
   test("supports adapter relations and counts", async () => {

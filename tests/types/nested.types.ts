@@ -53,7 +53,7 @@ async function check() {
   const _rows: Array<User & { posts: Array<Post & { comments: Comment[] }> }> = rows;
 
   const selected = await users
-    .include("posts", (posts) => posts.select(["id", "title"]))
+    .include("posts", (posts) => posts.select((r) => ({ id: r.id, title: r.title })))
     .findMany();
   const _selected: Array<
     User & { posts: Array<{ id: number; title: string; comments: Comment[] }> }

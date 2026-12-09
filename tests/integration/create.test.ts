@@ -54,16 +54,6 @@ describe("Table - create", () => {
     expect(user.id).toBeDefined();
   });
 
-  test("create respects select projection", async () => {
-    const user = await db
-      .table("users", UserSchema)
-      .select(["id", "email"])
-      .create({ id: 1002, email: "ada@example.com", status: "active", last_login: null });
-
-    expect(user.email).toBe("ada@example.com");
-    expect("status" in user).toBe(false);
-  });
-
   test("createMany inserts multiple records and returns them", async () => {
     const users = await db.table("users", UserSchema).createMany([
       { id: 1003, email: "ada@example.com", status: "active", last_login: null },

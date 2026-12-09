@@ -1,11 +1,12 @@
-import { sqlExpr, type Table } from "../../src";
+import { z } from "zod";
+import { sqlExpr, type ZodTable } from "../../src";
 
-interface User {
-  id: number;
-  email: string;
-}
+const UserSchema = z.object({
+  id: z.number(),
+  email: z.string(),
+});
 
-declare const users: Table<User>;
+declare const users: ZodTable<typeof UserSchema>;
 declare const fragment: Parameters<typeof sqlExpr>[0];
 
 async function check() {
@@ -46,7 +47,10 @@ async function check() {
   });
   const _deleted: Array<{ id: number; email: string; lower: string }> = deleted;
 
-  const grouped = await users.groupBy(["email"], { count: sqlExpr<number>(fragment) }).findMany();
+  const grouped = await users
+    .groupBy((u) => u.email)
+    .select((g) => ({ email: g.key, count: g.count() }))
+    .findMany();
   const _grouped: Array<{ email: string; count: number }> = grouped;
 
   const many = await users.createMany([{ id: 3, email: "c@example.com" }], {

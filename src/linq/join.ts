@@ -235,16 +235,4 @@ export function joinSql(strings: TemplateStringsArray, ...values: unknown[]): Jo
   });
 }
 
-/** @deprecated Use and(...) from the main entry point. */
-export function andJoin(...expressions: JoinExpr[]): JoinExpr {
-  if (expressions.length === 0) return makeExpr((sql) => sql`TRUE`);
-  return expressions.reduce((left, right) => left.and(right));
-}
-
-/** @deprecated Use or(...) from the main entry point. */
-export function orJoin(...expressions: JoinExpr[]): JoinExpr {
-  if (expressions.length === 0) return makeExpr((sql) => sql`FALSE`);
-  return expressions.reduce((left, right) => left.or(right));
-}
-
 export const joinColumn = makeColumn;

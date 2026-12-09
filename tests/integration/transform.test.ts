@@ -37,23 +37,24 @@ describe("postgres.js camelCase transform", () => {
 
     expect(created.fullName).toBe("Ada Lovelace");
 
-    const found = await users.where({ fullName: "Ada Lovelace" }).findFirst();
+    const found = await users.where((u) => u.fullName.eq("Ada Lovelace")).findFirst();
     expect(found?.fullName).toBe("Ada Lovelace");
     expect(found?.createdAt).toBeInstanceOf(Date);
 
-    await users.where({ fullName: "Ada Lovelace" }).update({ fullName: "Ada L." });
+    await users.where((u) => u.fullName.eq("Ada Lovelace")).update({ fullName: "Ada L." });
 
-    const updated = await users.where({ id: created.id as number }).findFirst();
+    const updated = await users.where((u) => u.id.eq(created.id as number)).findFirst();
     expect(updated?.fullName).toBe("Ada L.");
 
-    const ordered = await users
-      .orderBy([{ column: "createdAt", direction: "ASC", nulls: "last" }])
-      .findMany();
+    const ordered = await users.orderBy((u) => [u.createdAt.nullsLast()]).findMany();
     expect(ordered).toHaveLength(1);
 
-    const counts = await users.aggregate({ count: true, countDistinct: ["fullName"] });
+    const counts = await users.aggregate((a) => ({
+      count: a.count(),
+      distinct: a.countDistinct((u) => u.fullName),
+    }));
     expect(counts.count).toBe(1);
-    expect(counts.countDistinct.fullName).toBe(1);
+    expect(counts.distinct).toBe(1);
 
     await sql`drop table users`;
   });

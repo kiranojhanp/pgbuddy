@@ -69,10 +69,7 @@ import type {
 } from "./client";
 import { PgBuddyClient } from "./client";
 import { Errors, QueryError, type QueryErrorCode, TableError } from "./errors";
-import { GroupedExprQuery, GroupedQuery, JoinQuery, ProjectedQuery } from "./table";
 import type {
-  AggregateOptions,
-  AggregateResult,
   ColumnCodec,
   ColumnCodecs,
   ColumnMap,
@@ -84,14 +81,10 @@ import type {
   PickFields,
   SelectFields,
   SelectKeys,
-  SortDirection,
-  SortSpec,
   SqlExpression,
   SqlFragment,
-  SqlOperator,
   UpdateData,
   UpsertOptions,
-  WhereCondition,
 } from "./types";
 // Re-export types for external use
 import { filteredExpr, sqlExpr } from "./types";
@@ -102,10 +95,6 @@ export {
   PgBuddyClient,
   ZodTable,
   ValidatedTable,
-  ProjectedQuery,
-  GroupedExprQuery,
-  GroupedQuery,
-  JoinQuery,
   ZodAggregatedQuery,
   ZodJoinQuery,
   ZodProjectedQuery,
@@ -160,7 +149,7 @@ export type {
   JoinSortTerm,
   JoinTarget,
 } from "./linq/join";
-export { andJoin, joinSql, orJoin } from "./linq/join";
+export { joinSql } from "./linq/join";
 export type {
   ArrayColumn,
   BoolColumn,
@@ -181,7 +170,6 @@ export type {
   MixedPredicateError,
   OrPredicate,
   Predicate,
-  WhereInput,
 } from "./predicates";
 export {
   and,
@@ -213,17 +201,7 @@ export {
   or,
   startsWith,
 } from "./predicates";
-export type {
-  GroupedExprRow,
-  GroupedRow,
-  HavingInput,
-  HavingValue,
-  InfinitePage,
-  JoinOptions,
-  JoinResult,
-  JoinValue,
-  Table,
-} from "./table";
+export type { InfinitePage } from "./table";
 export type {
   IncludedRelations,
   RelationAggregate,
@@ -236,15 +214,9 @@ export type {
   ZodRelations,
 } from "./zod-table";
 export type {
-  AggregateOptions,
-  AggregateResult,
   SelectFields,
   SelectKeys,
   PickFields,
-  SortDirection,
-  SqlOperator,
-  WhereCondition,
-  SortSpec,
   LikePattern,
   UpdateData,
   BatchQuery,

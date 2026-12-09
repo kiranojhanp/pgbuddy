@@ -106,7 +106,7 @@ describe("Table - validation", () => {
     await expect(
       db
         .table("users", UserSchema)
-        .where({ email: "ada@example.com" })
+        .where((u) => u.email.eq("ada@example.com"))
         .update({} as Partial<User>)
     ).rejects.toThrow(Errors.UPDATE.INVALID_DATA);
   });
@@ -133,14 +133,6 @@ describe("Table - validation", () => {
         .where([] as unknown as any)
         .delete()
     ).rejects.toThrow(Errors.DELETE.NO_CONDITIONS);
-  });
-
-  test("select rejects invalid column names", async () => {
-    await sql`INSERT INTO users (email, status, last_login) VALUES ('ada@example.com', 'active', NULL);`;
-
-    expect(() =>
-      db.table("users", UserSchema).select([""] as unknown as Array<keyof User>)
-    ).toThrow(QueryError);
   });
 
   test("table requires a schema and returns a usable table", () => {

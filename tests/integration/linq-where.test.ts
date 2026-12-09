@@ -133,7 +133,7 @@ describe("LINQ-style where", () => {
   test("filters with typed column methods", async () => {
     const rows = await users()
       .where((u) => u.status.eq("active").and(u.age.gte(18)))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
 
     expect(rows.map((row) => row.id)).toEqual([1, 4]);
@@ -142,19 +142,19 @@ describe("LINQ-style where", () => {
   test("supports boolean columns directly and through methods", async () => {
     const direct = await users()
       .where((u) => u.active.eq(true))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(direct.map((row) => row.id)).toEqual([1, 2]);
 
     const negative = await users()
       .where((u) => u.active.eq(false))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(negative.map((row) => row.id)).toEqual([3, 4]);
 
     const negated = await users()
       .where((u) => u.active.not())
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(negated.map((row) => row.id)).toEqual([3, 4]);
   });
@@ -162,19 +162,19 @@ describe("LINQ-style where", () => {
   test("handles nulls and empty sets", async () => {
     const nulls = await users()
       .where((u) => u.last_login.isNull())
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(nulls.map((row) => row.id)).toEqual([1, 3]);
 
     const eqNull = await users()
       .where((u) => u.last_login.eq(null))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(eqNull.map((row) => row.id)).toEqual([1, 3]);
 
     const nonNull = await users()
       .where((u) => u.last_login.ne(null))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(nonNull.map((row) => row.id)).toEqual([2, 4]);
 
@@ -207,19 +207,19 @@ describe("LINQ-style where", () => {
 
     const set = await users()
       .where((u) => u.id.in([1, 3]))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(set.map((row) => row.id)).toEqual([1, 3]);
 
     const composed = await users()
       .where((u) => u.status.eq("inactive").or(u.age.gte(40)))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(composed.map((row) => row.id)).toEqual([3, 4]);
 
     const negated = await users()
       .where((u) => u.status.eq("inactive").not())
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(negated.map((row) => row.id)).toEqual([1, 2, 4]);
   });
@@ -238,8 +238,7 @@ describe("LINQ-style where", () => {
 
   test("supports selector orderBy and projection", async () => {
     const rows = await users()
-      .orderBy((u) => u.age)
-      .thenByDescending((u) => u.id)
+      .orderBy((u) => [u.age, u.id.desc()])
       .select((u) => ({ userId: u.id, email: u.email, age: u.age }))
       .findMany();
 
@@ -262,12 +261,12 @@ describe("LINQ-style where", () => {
 
     await expect(
       users()
-        .where({ status: "inactive" })
+        .where((u) => u.status.eq("inactive"))
         .all((u) => u.active.eq(false))
     ).resolves.toBe(true);
     await expect(
       users()
-        .where({ status: "active" })
+        .where((u) => u.status.eq("active"))
         .all((u) => u.active.eq(true))
     ).resolves.toBe(false);
   });
@@ -324,7 +323,7 @@ describe("LINQ-style where", () => {
     const ordered = await users()
       .groupBy((u) => u.status)
       .select((g) => ({ status: g.key, count: g.count() }))
-      .orderByDescending((r) => r.count)
+      .orderBy((r) => r.count.desc())
       .findMany();
     expect(ordered.map((row) => row.status)).toEqual(["active", "inactive"]);
 
@@ -381,7 +380,7 @@ describe("LINQ-style where", () => {
 
   test("whole-table aggregates return null over zero rows", async () => {
     const empty = await users()
-      .where({ id: -1 })
+      .where((u) => u.id.eq(-1))
       .aggregate((a) => ({
         count: a.count(),
         total: a.sumInt((u) => u.age),
@@ -520,14 +519,14 @@ describe("LINQ-style where", () => {
 
     const adults = await users()
       .where(isAdult)
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(adults.map((row) => row.id)).toEqual([1, 3, 4]);
 
     const terms = ["ada", "linus"];
     const matched = await users()
       .where((u) => or(...terms.map((term) => u.email.icontains(term))))
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(matched.map((row) => row.id)).toEqual([1, 3]);
   });
@@ -539,7 +538,7 @@ describe("LINQ-style where", () => {
 
     const rows = await mapped
       .where((u) => u.lastLogin.isNull())
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(rows.map((row) => row.id)).toEqual([1]);
   });
@@ -636,7 +635,7 @@ describe("LINQ-style where", () => {
           const active = u.status.eq("active");
           return or(active.and(u.age.gte(18)), active.and(u.age.lt(18)));
         })
-        .orderBy([{ column: "id", direction: "ASC" }])
+        .orderBy((u) => [u.id])
         .findMany();
 
       expect(rows.map((row) => row.id)).toEqual([1, 2, 4]);

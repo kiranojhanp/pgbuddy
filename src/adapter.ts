@@ -4,25 +4,15 @@ import type { DeferredQuery } from "./deferred";
 import { Errors, QueryError } from "./errors";
 import { evaluateOrderSelector, evaluateProjectionSelector, evaluateWhere } from "./linq/row-proxy";
 import type { ColumnValue, RowColumn, RowProxy, SortColumn } from "./linq/types";
-import type { AnyPredicate, WhereInput } from "./predicates";
+import type { AnyPredicate } from "./predicates";
+import type { GroupedExprQuery, ProjectedQuery, Table } from "./table";
 import type {
-  GroupedExprQuery,
-  GroupedQuery,
-  JoinOptions,
-  JoinQuery,
-  ProjectedQuery,
-  Table,
-} from "./table";
-import type {
-  AggregateOptions,
-  AggregateResult,
   ColumnCodecs,
   ColumnMap,
   ComputedMap,
   ComputedOptions,
   CreateManyOptions,
   SelectKeys,
-  SortSpec,
   SqlExpression,
   SqlFragment,
   UpdateData,
@@ -239,18 +229,6 @@ export class AdapterIncludedQuery<
     );
   }
 
-  whereRelated<Name extends keyof R & string>(name: Name): AdapterIncludedQuery<T, R, Joined> {
-    return new AdapterIncludedQuery<T, R, Joined>(
-      this.zodTable.whereRelated(name) as unknown as ZodTable<ZodObject<ZodRawShape>>
-    );
-  }
-
-  whereMissing<Name extends keyof R & string>(name: Name): AdapterIncludedQuery<T, R, Joined> {
-    return new AdapterIncludedQuery<T, R, Joined>(
-      this.zodTable.whereMissing(name) as unknown as ZodTable<ZodObject<ZodRawShape>>
-    );
-  }
-
   findMany(): Promise<Array<T & Joined>> {
     return this.zodTable.findMany() as unknown as Promise<Array<T & Joined>>;
   }
@@ -332,34 +310,23 @@ export class ValidatedTable<
 
   select<TResult extends Record<string, RowColumn<T>>>(
     selector: (row: RowProxy<T>) => TResult
-  ): ProjectedQuery<T, readonly [], I, AdapterAliasExpressions<TResult>>;
-  /** @deprecated Use select((row) => ({ id: row.id })). */
-  select<K2 extends SelectKeys<T>>(fields: K2): ValidatedTable<T, K2, I, R>;
-  select<K2 extends SelectKeys<T>, TResult extends Record<string, RowColumn<T>>>(
-    input: K2 | ((row: RowProxy<T>) => TResult)
-  ):
-    | ValidatedTable<T, K2, I, R>
-    | ProjectedQuery<T, readonly [], I, AdapterAliasExpressions<TResult>> {
-    if (typeof input === "function") {
-      const aliases = evaluateProjectionSelector(input, this.fields());
-      const sql = this.table.getSql();
-      const columnMap = this.table.getNameOptions().columnMap;
-      const expressions: Record<string, SqlExpression<unknown>> = {};
-      for (const { alias, field } of aliases) {
-        const source = columnMap?.[field] ?? field;
-        expressions[alias] = sqlExpr(sql`${sql(source)}`);
-      }
-
-      const empty = this.wrap(this.table.selectNone() as unknown as Table<T, readonly [], I>);
-      return empty.selectExpr(expressions) as unknown as ProjectedQuery<
-        T,
-        readonly [],
-        I,
-        AdapterAliasExpressions<TResult>
-      >;
+  ): ProjectedQuery<T, readonly [], I, AdapterAliasExpressions<TResult>> {
+    const aliases = evaluateProjectionSelector(selector, this.fields());
+    const sql = this.table.getSql();
+    const columnMap = this.table.getNameOptions().columnMap;
+    const expressions: Record<string, SqlExpression<unknown>> = {};
+    for (const { alias, field } of aliases) {
+      const source = columnMap?.[field] ?? field;
+      expressions[alias] = sqlExpr(sql`${sql(source)}`);
     }
 
-    return this.wrap(this.table.select(input));
+    const empty = this.wrap(this.table.selectNone() as unknown as Table<T, readonly [], I>);
+    return empty.selectExpr(expressions) as unknown as ProjectedQuery<
+      T,
+      readonly [],
+      I,
+      AdapterAliasExpressions<TResult>
+    >;
   }
 
   omit<K2 extends readonly (keyof T & string)[]>(
@@ -380,13 +347,6 @@ export class ValidatedTable<
     return this.table.selectExpr(expressions);
   }
 
-  groupBy<G extends readonly (keyof T & string)[], X extends ComputedMap = Record<never, never>>(
-    columns: G,
-    aggregates?: X
-  ): GroupedQuery<T, K, I, G, X> {
-    return this.table.groupBy(columns, aggregates);
-  }
-
   groupByExpr<
     G extends Record<string, SqlExpression<unknown>>,
     X extends ComputedMap = Record<never, never>,
@@ -394,40 +354,13 @@ export class ValidatedTable<
     return this.table.groupByExpr(expressions, aggregates);
   }
 
-  aggregate(options: AggregateOptions<T>): Promise<AggregateResult> {
-    return this.table.aggregate(options);
-  }
-
-  innerJoin<Name extends string, J extends Row = Row>(
-    name: Name,
-    options: JoinOptions<J>
-  ): JoinQuery<T, K, I, { [P in Name]: J }> {
-    return this.table.innerJoin<Name, J>(name, options);
-  }
-
-  leftJoin<Name extends string, J extends Row = Row>(
-    name: Name,
-    options: JoinOptions<J>
-  ): JoinQuery<T, K, I, { [P in Name]: J | null }> {
-    return this.table.leftJoin<Name, J>(name, options);
-  }
-
   private fields(): ReadonlySet<string> {
     this.adapterFields ??= new Set(this.adapter.fields);
     return this.adapterFields;
   }
 
-  where(predicate: (row: RowProxy<T>) => AnyPredicate<T>): ValidatedTable<T, K, I, R>;
-  /** @deprecated Use where((row) => row.status.eq("active")). */
-  where(conditions: WhereInput<T>): ValidatedTable<T, K, I, R>;
-  where(
-    input: WhereInput<T> | ((row: RowProxy<T>) => AnyPredicate<T>)
-  ): ValidatedTable<T, K, I, R> {
-    if (typeof input === "function") {
-      return this.wrap(this.table.where(evaluateWhere(input, this.fields())));
-    }
-
-    return this.wrap(this.table.where(input));
+  where(predicate: (row: RowProxy<T>) => AnyPredicate<T>): ValidatedTable<T, K, I, R> {
+    return this.wrap(this.table.where(evaluateWhere(predicate, this.fields())));
   }
 
   whereIf<V>(
@@ -467,50 +400,11 @@ export class ValidatedTable<
   }
 
   orderBy(
-    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
-  ): ValidatedTable<T, K, I, R>;
-  /** @deprecated Use orderBy((row) => [row.status, row.created_at.desc()]). */
-  orderBy(spec: SortSpec<T>[]): ValidatedTable<T, K, I, R>;
-  orderBy(
-    input:
-      | SortSpec<T>[]
-      | ((row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[])
+    selector: (
+      row: RowProxy<T>
+    ) => RowColumn<T> | SortColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
   ): ValidatedTable<T, K, I, R> {
-    if (typeof input === "function") {
-      return this.wrap(this.table.orderBy(evaluateOrderSelector(input, this.fields())));
-    }
-    return this.wrap(this.table.orderBy(input));
-  }
-
-  orderByDescending(
-    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
-  ): ValidatedTable<T, K, I, R> {
-    const specs = evaluateOrderSelector(selector, this.fields()).map((spec) => ({
-      ...spec,
-      direction: "DESC" as const,
-    }));
-    return this.wrap(this.table.orderBy(specs));
-  }
-
-  thenBy(
-    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
-  ): ValidatedTable<T, K, I, R> {
-    const specs = evaluateOrderSelector(selector, this.fields());
-    let query = this as ValidatedTable<T, K, I, R>;
-    for (const spec of specs) query = query.wrap(query.table.appendOrderBy(spec));
-    return query;
-  }
-
-  thenByDescending(
-    selector: (row: RowProxy<T>) => RowColumn<T> | readonly (RowColumn<T> | SortColumn<T>)[]
-  ): ValidatedTable<T, K, I, R> {
-    const specs = evaluateOrderSelector(selector, this.fields()).map((spec) => ({
-      ...spec,
-      direction: "DESC" as const,
-    }));
-    let query = this as ValidatedTable<T, K, I, R>;
-    for (const spec of specs) query = query.wrap(query.table.appendOrderBy(spec));
-    return query;
+    return this.wrap(this.table.orderBy(evaluateOrderSelector(selector, this.fields())));
   }
 
   orderByRaw(fragment: SqlFragment): ValidatedTable<T, K, I, R> {

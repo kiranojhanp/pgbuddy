@@ -58,17 +58,8 @@ import {
   RelationLoader,
   type RelationRefinement,
 } from "./relations";
+import type { GroupedExprQuery, JoinProjection, JoinQuery, NullableRow, Table } from "./table";
 import type {
-  GroupedExprQuery,
-  GroupedQuery,
-  JoinProjection,
-  JoinQuery,
-  NullableRow,
-  Table,
-} from "./table";
-import type {
-  AggregateOptions,
-  AggregateResult,
   ColumnCodecs,
   ColumnMap,
   ComputedMap,
@@ -127,15 +118,7 @@ export type RelationFilterProxy<C extends ZodRelationConfig, Parent extends Row>
   none(
     refine?: (row: RowProxy<RelationRowOf<C>>) => AnyPredicate<RelationRowOf<C>>
   ): AnyPredicate<Parent>;
-  /** @deprecated Use any(). */
-  some(
-    refine?: (row: RowProxy<RelationRowOf<C>>) => AnyPredicate<RelationRowOf<C>>
-  ): AnyPredicate<Parent>;
   all(
-    refine?: (row: RowProxy<RelationRowOf<C>>) => AnyPredicate<RelationRowOf<C>>
-  ): AnyPredicate<Parent>;
-  /** @deprecated Use all(). */
-  every(
     refine?: (row: RowProxy<RelationRowOf<C>>) => AnyPredicate<RelationRowOf<C>>
   ): AnyPredicate<Parent>;
 };
@@ -440,13 +423,6 @@ function validateWhereInput<S extends ZodSchema>(
  * Snapshot a where input so a caller that keeps a reference to an array or
  * object cannot mutate a relation query after it was validated.
  */
-function copyWhereInput<T extends Row>(input: WhereInput<T>): WhereInput<T> {
-  if (isPredicate(input)) return input;
-
-  return Array.isArray(input)
-    ? (input.map((condition) => ({ ...condition })) as WhereCondition<T>[])
-    : { ...input };
-}
 
 function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.trim().length > 0;
@@ -954,31 +930,6 @@ type RelationBuilderState<C extends ZodRelationConfig> = {
   selectedFields?: readonly string[];
 };
 
-function relationSchemaColumns(config: ZodRelationConfig): string[] {
-  return Object.keys(config.schema.shape);
-}
-
-function resolveRelationSelection(config: ZodRelationConfig, fields: unknown): string[] {
-  if (!Array.isArray(fields) || fields.length === 0) {
-    throw new QueryError(Errors.SELECT.INVALID_COLUMNS(String(fields)));
-  }
-
-  const columns = fields as unknown[];
-  if (columns.length === 1 && columns[0] === "*") {
-    return relationSchemaColumns(config);
-  }
-
-  const shape = config.schema.shape as unknown as ZodShape;
-  const resolved: string[] = [];
-  for (const column of columns) {
-    if (typeof column !== "string" || !Object.hasOwn(shape, column)) {
-      throw new QueryError(Errors.SELECT.INVALID_COLUMNS(columns.join(", ")));
-    }
-    resolved.push(column);
-  }
-  return resolved;
-}
-
 /**
  * Chainable refinement for a single `include`d relation. Use it to filter,
  * order, limit and project the rows loaded for that relation.
@@ -1013,12 +964,15 @@ export class RelationBuilder<
   }
 
   /** Add a validated, parameterized WHERE condition for the related rows. */
-  where(conditions: WhereInput<RelationRow<C>>): RelationBuilder<C, K> {
+  where(
+    predicate: (row: RowProxy<RelationRow<C>>) => AnyPredicate<RelationRow<C>>
+  ): RelationBuilder<C, K> {
     const schema = this.config.schema as unknown as ZodSchema;
-    validateWhereInput(schema, conditions as unknown as WhereInput<RowFromSchema<ZodSchema>>);
+    const evaluated = evaluateWhere<RelationRow<C>>(predicate, zodColumnNames(schema));
+    validateWhereInput(schema, evaluated as never);
 
     return this.next({
-      whereInputs: [...this.whereInputs, copyWhereInput(conditions)],
+      whereInputs: [...this.whereInputs, evaluated as WhereInput<RelationRow<C>>],
       orderByValue: this.orderByValue,
       takeValue: this.takeValue,
       selectedFields: this.selectedFields,
@@ -1026,31 +980,19 @@ export class RelationBuilder<
   }
 
   /** Order the related rows. Applies per parent when combined with `take`. */
-  orderBy(spec: SortSpec<RelationRow<C>>[]): RelationBuilder<C, K> {
-    if (!Array.isArray(spec)) {
-      throw new QueryError(Errors.SELECT.INVALID_SORT_SPEC);
-    }
-
-    const shape = this.config.schema.shape as unknown as ZodShape;
-    const copied: SortSpec<RelationRow<C>>[] = [];
-    for (const entry of spec) {
-      if (!isPlainObject(entry)) {
-        throw new QueryError(Errors.SELECT.INVALID_SORT_SPEC);
-      }
-
-      const { column, direction } = entry as unknown as SortSpec<RelationRow<C>>;
-      if (typeof column !== "string" || !Object.hasOwn(shape, column)) {
-        throw new QueryError(Errors.SELECT.INVALID_COLUMNS(String(column)));
-      }
-      if (direction !== "ASC" && direction !== "DESC") {
-        throw new QueryError(Errors.WHERE.INVALID_SORT);
-      }
-      copied.push({ column, direction });
-    }
-
+  orderBy(
+    selector: (
+      row: RowProxy<RelationRow<C>>
+    ) =>
+      | RowColumn<RelationRow<C>>
+      | SortColumn<RelationRow<C>>
+      | readonly (RowColumn<RelationRow<C>> | SortColumn<RelationRow<C>>)[]
+  ): RelationBuilder<C, K> {
+    const schema = this.config.schema as unknown as ZodSchema;
+    const spec = evaluateOrderSelector(selector, zodColumnNames(schema));
     return this.next({
       whereInputs: this.whereInputs,
-      orderByValue: copied,
+      orderByValue: spec as unknown as SortSpec<RelationRow<C>>[],
       takeValue: this.takeValue,
       selectedFields: this.selectedFields,
     });
@@ -1075,15 +1017,21 @@ export class RelationBuilder<
    * Project the related rows. The foreign key is fetched internally for
    * mapping and only included in the result when explicitly selected.
    */
-  select<K2 extends SelectKeys<RelationRow<C>>>(fields: K2): RelationBuilder<C, K2> {
-    const selected = resolveRelationSelection(this.config, fields);
+  select<TResult extends Record<string, RowColumn<RelationRow<C>>>>(
+    selector: (row: RowProxy<RelationRow<C>>) => TResult
+  ): RelationBuilder<C, readonly (keyof TResult & keyof RelationRow<C> & string)[]> {
+    const schema = this.config.schema as unknown as ZodSchema;
+    const aliases = evaluateProjectionSelector(selector, zodColumnNames(schema));
 
-    return new RelationBuilder<C, K2>(this.config, {
-      whereInputs: this.whereInputs,
-      orderByValue: this.orderByValue,
-      takeValue: this.takeValue,
-      selectedFields: selected,
-    });
+    return new RelationBuilder<C, readonly (keyof TResult & keyof RelationRow<C> & string)[]>(
+      this.config,
+      {
+        whereInputs: this.whereInputs,
+        orderByValue: this.orderByValue,
+        takeValue: this.takeValue,
+        selectedFields: aliases.map((entry) => entry.field),
+      }
+    );
   }
 
   /** @internal Snapshot the accumulated refinement. */
@@ -1096,25 +1044,6 @@ export class RelationBuilder<
     };
   }
 }
-
-/**
- * The subset of {@link RelationBuilder} accepted by `whereRelated`; relation
- * filters only use the WHERE part of a refinement.
- */
-export type RelationFilter<C extends ZodRelationConfig> = {
-  where(conditions: WhereInput<RelationRow<C>>): RelationFilter<C>;
-};
-
-/** Declarative form of an `include` refinement. */
-export type RelationOptions<
-  C extends ZodRelationConfig,
-  K extends SelectKeys<RelationRow<C>> = ["*"],
-> = {
-  where?: WhereInput<RelationRow<C>>;
-  orderBy?: SortSpec<RelationRow<C>>[];
-  take?: number;
-  select?: K;
-};
 
 function buildKeyLink(
   sql: Sql<Record<string, unknown>>,
@@ -1381,36 +1310,17 @@ export class ZodTable<
    */
   include<Name extends keyof R, K2 extends SelectKeys<RelationRow<R[Name]>> = ["*"]>(
     name: Name,
-    options: RelationOptions<R[Name], K2>
-  ): ZodTable<S, K, I, R, Inc | Name, WithRelationSelection<Sel, Name, K2>, Cnt>;
-  include<Name extends keyof R, K2 extends SelectKeys<RelationRow<R[Name]>> = ["*"]>(
-    name: Name,
     refine?: (relation: RelationBuilder<R[Name]>) => RelationBuilder<R[Name], K2>
   ): ZodTable<S, K, I, R, Inc | Name, WithRelationSelection<Sel, Name, K2>, Cnt>;
   include<Name extends keyof R, K2 extends SelectKeys<RelationRow<R[Name]>> = ["*"]>(
     name: Name,
-    refine?:
-      | ((relation: RelationBuilder<R[Name]>) => RelationBuilder<R[Name], K2>)
-      | RelationOptions<R[Name], K2>
+    refine?: (relation: RelationBuilder<R[Name]>) => RelationBuilder<R[Name], K2>
   ): ZodTable<S, K, I, R, Inc | Name, WithRelationSelection<Sel, Name, K2>, Cnt> {
     const relation = this.getRelation(name);
     let refinement: RelationRefinement | undefined;
 
-    if (typeof refine === "function") {
+    if (refine !== undefined) {
       refinement = this.buildRefinement(relation.config as R[Name], refine);
-    } else if (refine !== undefined) {
-      if (!isPlainObject(refine)) {
-        throw new QueryError("Relation options must be an object");
-      }
-
-      let builder = new RelationBuilder<R[Name]>(relation.config as R[Name]);
-      if (refine.where !== undefined) builder = builder.where(refine.where);
-      if (refine.orderBy !== undefined) builder = builder.orderBy(refine.orderBy);
-      if (refine.take !== undefined) builder = builder.take(refine.take);
-      if (refine.select !== undefined) {
-        builder = builder.select(refine.select) as unknown as RelationBuilder<R[Name]>;
-      }
-      refinement = builder.getRefinement();
     }
 
     const includes: IncludeSpec[] = [
@@ -1595,75 +1505,6 @@ export class ZodTable<
     return sql`(SELECT ${aggregateColumn} ${from} WHERE ${link}) ${sql.unsafe(direction)}${
       nulls ? sql` NULLS ${sql.unsafe(nulls.toUpperCase())}` : sql``
     }`;
-  }
-
-  /**
-   * Filter parent rows to those with at least one related row matching the
-   * optional relation filter. Compiles to a parameterized `EXISTS` subquery
-   * and composes with other `where` inputs.
-   */
-  /** @deprecated Use where((row) => row.posts.some(...)). */
-  whereRelated<Name extends keyof R>(
-    name: Name,
-    refine?: (relation: RelationFilter<R[Name]>) => RelationFilter<R[Name]>
-  ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    const relation = this.getRelation(name);
-    let refinement: RelationRefinement | undefined;
-
-    if (refine) {
-      if (typeof refine !== "function") {
-        throw new QueryError("Relation filter must be a function");
-      }
-      const filter = refine(new RelationBuilder<R[Name]>(relation.config as R[Name]));
-      if (!(filter instanceof RelationBuilder)) {
-        throw new QueryError("Relation filter must return the relation builder");
-      }
-      refinement = filter.getRefinement();
-    }
-
-    return this.wrap(this.table.whereRaw(this.buildExistsFragment(relation, refinement, false)));
-  }
-
-  /**
-   * Filter parent rows to those with no related rows. Compiles to a
-   * parameterized `NOT EXISTS` subquery.
-   */
-  /** @deprecated Use where((row) => row.posts.none()). */
-  whereMissing<Name extends keyof R>(name: Name): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    const relation = this.getRelation(name);
-    return this.wrap(this.table.whereRaw(this.buildExistsFragment(relation, undefined, true)));
-  }
-
-  /**
-   * Filter parent rows where every related row matches the refinement.
-   * Compiles to `NOT EXISTS (... WHERE NOT (refinement))`.
-   */
-  /** @deprecated Use where((row) => row.posts.every(...)). */
-  whereEvery<Name extends keyof R>(
-    name: Name,
-    refine?: (relation: RelationFilter<R[Name]>) => RelationFilter<R[Name]>
-  ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    const relation = this.getRelation(name);
-
-    if (refine === undefined) {
-      return this;
-    }
-
-    if (typeof refine !== "function") {
-      throw new QueryError("Relation filter must be a function");
-    }
-
-    const filter = refine(new RelationBuilder<R[Name]>(relation.config as R[Name]));
-    if (!(filter instanceof RelationBuilder)) {
-      throw new QueryError("Relation filter must return the relation builder");
-    }
-
-    const refinement = filter.getRefinement();
-    if (!refinement.whereInputs?.length) {
-      return this;
-    }
-
-    return this.wrap(this.table.whereRaw(this.buildEveryFragment(relation, refinement)));
   }
 
   private buildEveryFragment(
@@ -1898,86 +1739,51 @@ export class ZodTable<
 
   select<TResult extends Record<string, RowColumn<RowFromSchema<S>>>>(
     selector: (row: RowProxy<RowFromSchema<S>>) => TResult
-  ): ZodProjectedQuery<S, readonly [], I, R, Inc, Sel, Cnt, AliasExpressions<TResult>>;
-  /** @deprecated Use the selector form: select((row) => ({ id: row.id })). */
-  select<K2 extends SelectKeys<RowFromSchema<S>>>(fields: K2): ZodTable<S, K2, I, R, Inc, Sel, Cnt>;
-  select<
-    K2 extends SelectKeys<RowFromSchema<S>>,
-    TResult extends Record<string, RowColumn<RowFromSchema<S>>>,
-  >(
-    input: K2 | ((row: RowProxy<RowFromSchema<S>>) => TResult)
-  ):
-    | ZodTable<S, K2, I, R, Inc, Sel, Cnt>
-    | ZodProjectedQuery<S, readonly [], I, R, Inc, Sel, Cnt, AliasExpressions<TResult>> {
-    if (typeof input === "function") {
-      const aliases = evaluateProjectionSelector(input, zodColumnNames(this.schema));
-      const sql = this.table.getSql();
-      const columnMap = this.table.getNameOptions().columnMap;
-      const expressions: Record<string, SqlExpression<unknown>> = {};
+  ): ZodProjectedQuery<S, readonly [], I, R, Inc, Sel, Cnt, AliasExpressions<TResult>> {
+    const aliases = evaluateProjectionSelector(selector, zodColumnNames(this.schema));
+    const sql = this.table.getSql();
+    const columnMap = this.table.getNameOptions().columnMap;
+    const expressions: Record<string, SqlExpression<unknown>> = {};
 
-      for (const { alias, field } of aliases) {
-        const source = columnMap?.[field] ?? field;
-        expressions[alias] = sqlExpr(sql`${sql(source)}`);
-      }
-
-      const empty = this.wrap(
-        this.table.selectNone() as unknown as Table<RowFromSchema<S>, readonly [], I>
-      );
-      return empty.selectExpr(expressions) as unknown as ZodProjectedQuery<
-        S,
-        readonly [],
-        I,
-        R,
-        Inc,
-        Sel,
-        Cnt,
-        AliasExpressions<TResult>
-      >;
+    for (const { alias, field } of aliases) {
+      const source = columnMap?.[field] ?? field;
+      expressions[alias] = sqlExpr(sql`${sql(source)}`);
     }
 
-    const fields = input;
-    if (!Array.isArray(fields)) {
-      throw new QueryError(Errors.SELECT.INVALID_COLUMNS(String(fields)));
-    }
-
-    const columns = fields as readonly string[];
-    const shape = getShape(this.schema);
-
-    // With a schema, "*" means "every schema column", never SELECT * — this
-    // keeps unknown database columns out of the result.
-    if (columns.length === 0 || (columns.length === 1 && columns[0] === "*")) {
-      const keys = Object.keys(shape) as unknown as (keyof RowFromSchema<S> & string)[];
-      return this.wrap(this.table.select(keys as never)) as ZodTable<S, K2, I, R, Inc, Sel, Cnt>;
-    }
-
-    for (const column of columns) {
-      ensureFieldExists(shape, column, Errors.SELECT.INVALID_COLUMNS, "INVALID_COLUMNS");
-    }
-
-    return this.wrap(this.table.select(fields));
+    const empty = this.wrap(
+      this.table.selectNone() as unknown as Table<RowFromSchema<S>, readonly [], I>
+    );
+    return empty.selectExpr(expressions) as unknown as ZodProjectedQuery<
+      S,
+      readonly [],
+      I,
+      R,
+      Inc,
+      Sel,
+      Cnt,
+      AliasExpressions<TResult>
+    >;
   }
 
   where(
     predicate: (row: WhereRow<RowFromSchema<S>, R>) => AnyPredicate<RowFromSchema<S>>
   ): ZodTable<S, K, I, R, Inc, Sel, Cnt>;
-  where(conditions: WhereInput<RowFromSchema<S>>): ZodTable<S, K, I, R, Inc, Sel, Cnt>;
+  where(predicate: AnyPredicate<RowFromSchema<S>>): ZodTable<S, K, I, R, Inc, Sel, Cnt>;
   where(
     input:
-      | WhereInput<RowFromSchema<S>>
+      | AnyPredicate<RowFromSchema<S>>
       | ((row: WhereRow<RowFromSchema<S>, R>) => AnyPredicate<RowFromSchema<S>>)
   ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    if (typeof input === "function") {
-      const predicate = evaluateWhere<RowFromSchema<S>, WhereRow<RowFromSchema<S>, R>>(
-        input,
-        zodColumnNames(this.schema),
-        this.relationAccessors()
-      );
-      validateWhereInput(this.schema, predicate);
-      return this.wrap(this.table.where(predicate));
-    }
-
-    validateWhereInput(this.schema, input);
-    return this.wrap(this.table.where(input));
+    const evaluated =
+      typeof input === "function"
+        ? evaluateWhere<RowFromSchema<S>, WhereRow<RowFromSchema<S>, R>>(
+            input,
+            zodColumnNames(this.schema),
+            this.relationAccessors()
+          )
+        : input;
+    validateWhereInput(this.schema, evaluated);
+    return this.wrap(this.table.where(evaluated));
   }
 
   /**
@@ -2040,89 +1846,11 @@ export class ZodTable<
       row: RowProxy<RowFromSchema<S>>
     ) =>
       | RowColumn<RowFromSchema<S>>
-      | readonly (RowColumn<RowFromSchema<S>> | SortColumn<RowFromSchema<S>>)[]
-  ): ZodTable<S, K, I, R, Inc, Sel, Cnt>;
-  /** @deprecated Use the selector form: orderBy((row) => [row.status, row.created_at.desc()]). */
-  orderBy(spec: SortSpec<RowFromSchema<S>>[]): ZodTable<S, K, I, R, Inc, Sel, Cnt>;
-  orderBy(
-    input:
-      | SortSpec<RowFromSchema<S>>[]
-      | ((
-          row: RowProxy<RowFromSchema<S>>
-        ) =>
-          | RowColumn<RowFromSchema<S>>
-          | readonly (RowColumn<RowFromSchema<S>> | SortColumn<RowFromSchema<S>>)[])
-  ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    if (typeof input === "function") {
-      const specs = evaluateOrderSelector(input, zodColumnNames(this.schema));
-      return this.wrap(this.table.orderBy(specs));
-    }
-
-    return this.orderBySpec(input);
-  }
-
-  private orderBySpec(spec: SortSpec<RowFromSchema<S>>[]): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    if (!Array.isArray(spec)) {
-      throw new QueryError(Errors.SELECT.INVALID_SORT_SPEC);
-    }
-
-    const shape = getShape(this.schema);
-    for (const entry of spec) {
-      if (!isPlainObject(entry)) {
-        throw new QueryError(Errors.SELECT.INVALID_SORT_SPEC);
-      }
-
-      const { column, direction } = entry as unknown as SortSpec<RowFromSchema<S>>;
-      ensureFieldExists(shape, column, Errors.SELECT.INVALID_COLUMNS, "INVALID_COLUMNS");
-      if (direction !== "ASC" && direction !== "DESC") {
-        throw new QueryError(Errors.WHERE.INVALID_SORT);
-      }
-    }
-
-    return this.wrap(this.table.orderBy(spec));
-  }
-
-  orderByDescending(
-    selector: (
-      row: RowProxy<RowFromSchema<S>>
-    ) =>
-      | RowColumn<RowFromSchema<S>>
-      | readonly (RowColumn<RowFromSchema<S>> | SortColumn<RowFromSchema<S>>)[]
-  ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    const specs = evaluateOrderSelector(selector, zodColumnNames(this.schema)).map((spec) => ({
-      ...spec,
-      direction: "DESC" as const,
-    }));
-    return this.wrap(this.table.orderBy(specs));
-  }
-
-  thenBy(
-    selector: (
-      row: RowProxy<RowFromSchema<S>>
-    ) =>
-      | RowColumn<RowFromSchema<S>>
+      | SortColumn<RowFromSchema<S>>
       | readonly (RowColumn<RowFromSchema<S>> | SortColumn<RowFromSchema<S>>)[]
   ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
     const specs = evaluateOrderSelector(selector, zodColumnNames(this.schema));
-    let query = this as ZodTable<S, K, I, R, Inc, Sel, Cnt>;
-    for (const spec of specs) query = query.wrap(query.table.appendOrderBy(spec));
-    return query;
-  }
-
-  thenByDescending(
-    selector: (
-      row: RowProxy<RowFromSchema<S>>
-    ) =>
-      | RowColumn<RowFromSchema<S>>
-      | readonly (RowColumn<RowFromSchema<S>> | SortColumn<RowFromSchema<S>>)[]
-  ): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
-    const specs = evaluateOrderSelector(selector, zodColumnNames(this.schema)).map((spec) => ({
-      ...spec,
-      direction: "DESC" as const,
-    }));
-    let query = this as ZodTable<S, K, I, R, Inc, Sel, Cnt>;
-    for (const spec of specs) query = query.wrap(query.table.appendOrderBy(spec));
-    return query;
+    return this.wrap(this.table.orderBy(specs));
   }
 
   orderByRaw(fragment: SqlFragment): ZodTable<S, K, I, R, Inc, Sel, Cnt> {
@@ -2439,29 +2167,7 @@ export class ZodTable<
     SelectFields<RowFromSchema<S>, K>[0],
     TableNameOf<S>
   >;
-  /** @deprecated Use innerJoin(tableObject, ...). */
-  innerJoin<Name extends string, S2 extends ZodSchema>(
-    name: Name,
-    schema: S2,
-    on: SqlFragment,
-    options?: {
-      table?: string;
-      alias?: string;
-      columnMap?: ColumnMap;
-      columnCodecs?: ColumnCodecs;
-    }
-  ): ZodJoinQuery<
-    RowFromSchema<S>,
-    K,
-    I,
-    { [P in Name]: RowFromSchema<S2> },
-    SelectFields<RowFromSchema<S>, K>[0],
-    TableNameOf<S>
-  >;
-  innerJoin(target: unknown, second: unknown, third?: unknown, options?: unknown): unknown {
-    if (typeof target === "string") {
-      return this.legacyJoin("inner", target, second as ZodSchema, third as SqlFragment, options);
-    }
+  innerJoin(target: unknown, second: unknown): unknown {
     return this.buildJoin("inner", target as ZodTable<ZodSchema> | JoinTarget<ZodSchema>, second);
   }
 
@@ -2489,29 +2195,7 @@ export class ZodTable<
     SelectFields<RowFromSchema<S>, K>[0],
     TableNameOf<S>
   >;
-  /** @deprecated Use leftJoin(tableObject, ...). */
-  leftJoin<Name extends string, S2 extends ZodSchema>(
-    name: Name,
-    schema: S2,
-    on: SqlFragment,
-    options?: {
-      table?: string;
-      alias?: string;
-      columnMap?: ColumnMap;
-      columnCodecs?: ColumnCodecs;
-    }
-  ): ZodJoinQuery<
-    RowFromSchema<S>,
-    K,
-    I,
-    { [P in Name]: RowFromSchema<S2> | null },
-    SelectFields<RowFromSchema<S>, K>[0],
-    TableNameOf<S>
-  >;
-  leftJoin(target: unknown, second: unknown, third?: unknown, options?: unknown): unknown {
-    if (typeof target === "string") {
-      return this.legacyJoin("left", target, second as ZodSchema, third as SqlFragment, options);
-    }
+  leftJoin(target: unknown, second: unknown): unknown {
     return this.buildJoin("left", target as ZodTable<ZodSchema> | JoinTarget<ZodSchema>, second);
   }
 
@@ -2569,41 +2253,6 @@ export class ZodTable<
   >;
   fullJoin(target: unknown, second: unknown): unknown {
     return this.buildJoin("full", target as ZodTable<ZodSchema> | JoinTarget<ZodSchema>, second);
-  }
-
-  private legacyJoin(
-    mode: "inner" | "left",
-    name: string,
-    schema: ZodSchema,
-    on: SqlFragment,
-    options?: unknown
-  ): unknown {
-    if (!isZodSchemaLike(schema)) {
-      throw new QueryError(Errors.SELECT.INVALID_JOIN, { code: "INVALID_JOIN" });
-    }
-    const opts = (options ?? {}) as {
-      table?: string;
-      alias?: string;
-      columnMap?: ColumnMap;
-      columnCodecs?: ColumnCodecs;
-    };
-    const joinOptions = {
-      table: opts.table ?? name,
-      alias: opts.alias ?? name,
-      columns: Object.keys(schema.shape),
-      on,
-      columnMap: opts.columnMap,
-      columnCodecs: opts.columnCodecs,
-    };
-    const join =
-      mode === "inner"
-        ? this.table.innerJoin(name, joinOptions as never)
-        : this.table.leftJoin(name, joinOptions as never);
-    return new ZodJoinQuery(
-      join as never,
-      new Set(this.getFieldNames()),
-      this.getNameOptions().columnMap
-    );
   }
 
   private buildJoin<S2 extends ZodSchema>(
@@ -2671,16 +2320,8 @@ export class ZodTable<
   groupBy<TKeys extends Record<string, RowColumn<RowFromSchema<S>>>>(
     selector: (row: RowProxy<RowFromSchema<S>>) => TKeys
   ): LinqGroupedQuery<RowFromSchema<S>, { [P in keyof TKeys]: ColumnValue<TKeys[P]> }>;
-  /** @deprecated Use groupBy((row) => row.column). */
-  groupBy<
-    G extends readonly (keyof RowFromSchema<S> & string)[],
-    X extends ComputedMap = Record<never, never>,
-  >(
-    columns: G,
-    aggregates?: X
-  ): GroupedQuery<RowFromSchema<S>, SelectKeys<RowFromSchema<S>>, I, G, X>;
-  groupBy(input: unknown, aggregates?: ComputedMap): unknown {
-    if (typeof input === "function") {
+  groupBy(input: (row: RowProxy<RowFromSchema<S>>) => unknown): unknown {
+    {
       const fields = zodColumnNames(this.schema);
       const value = (input as (row: RowProxy<RowFromSchema<S>>) => unknown)(
         createRowProxy<RowFromSchema<S>>(fields, false)
@@ -2699,8 +2340,6 @@ export class ZodTable<
           fields,
           (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false),
           createGroupState((field) => columnKind(shape[field])),
-          undefined,
-          [],
           this.getNameOptions().columnMap
         );
       }
@@ -2730,31 +2369,12 @@ export class ZodTable<
           fields,
           (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false),
           createGroupState((field) => columnKind(shape[field])),
-          undefined,
-          [],
           this.getNameOptions().columnMap
         );
       }
 
       throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
     }
-
-    const columns = input as readonly (keyof RowFromSchema<S> & string)[];
-    if (!Array.isArray(columns)) {
-      throw new QueryError(Errors.SELECT.INVALID_GROUP, { code: "INVALID_GROUP" });
-    }
-    const shape = getShape(this.schema);
-    for (const column of columns) {
-      ensureFieldExists(shape, column, Errors.SELECT.INVALID_COLUMNS, "INVALID_COLUMNS");
-    }
-
-    return this.table.groupBy(columns as never, aggregates as never) as GroupedQuery<
-      RowFromSchema<S>,
-      SelectKeys<RowFromSchema<S>>,
-      I,
-      never,
-      never
-    >;
   }
 
   groupByExpr<
@@ -2766,51 +2386,20 @@ export class ZodTable<
 
   aggregate<TResult extends Record<string, unknown>>(
     selector: (a: WholeAggregateProxy<RowFromSchema<S>>) => TResult
-  ): Promise<WholeAggregateValues<TResult>>;
-  /** @deprecated Use aggregate((a) => ({ count: a.count(), ... })). */
-  aggregate(options: AggregateOptions<RowFromSchema<S>>): Promise<AggregateResult>;
-  aggregate(
-    input:
-      | AggregateOptions<RowFromSchema<S>>
-      | ((a: WholeAggregateProxy<RowFromSchema<S>>) => Record<string, unknown>)
-  ): Promise<AggregateResult> | Promise<WholeAggregateValues<Record<string, unknown>>> {
-    if (typeof input === "function") {
-      const fields = zodColumnNames(this.schema);
-      const shape = getShape(this.schema);
-      return new LinqAggregateQuery<RowFromSchema<S>>(
-        this.table as unknown as Table<
-          RowFromSchema<S>,
-          SelectKeys<RowFromSchema<S>>,
-          RowFromSchema<S>
-        >,
-        fields,
-        (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false),
-        createGroupState((field) => columnKind(shape[field])),
-        this.getNameOptions().columnMap
-      ).select(input);
-    }
-
-    const options = input;
-    if (!options || typeof options !== "object") {
-      throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
-    }
-
+  ): Promise<WholeAggregateValues<TResult>> {
+    const fields = zodColumnNames(this.schema);
     const shape = getShape(this.schema);
-
-    for (const key of ["countDistinct", "sum", "sumInt", "avg", "min", "max"] as const) {
-      for (const column of options[key] ?? []) {
-        ensureFieldExists(shape, column, Errors.SELECT.INVALID_COLUMNS, "INVALID_COLUMNS");
-      }
-    }
-
-    for (const column of options.sumInt ?? []) {
-      const kind = columnKind(shape[column]);
-      if (kind !== "int" && kind !== "bigint") {
-        throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
-      }
-    }
-
-    return this.table.aggregate(options);
+    return new LinqAggregateQuery<RowFromSchema<S>>(
+      this.table as unknown as Table<
+        RowFromSchema<S>,
+        SelectKeys<RowFromSchema<S>>,
+        RowFromSchema<S>
+      >,
+      fields,
+      (nextFields) => createRowProxy<RowFromSchema<S>>(nextFields, false),
+      createGroupState((field) => columnKind(shape[field])),
+      this.getNameOptions().columnMap
+    ).select(selector);
   }
 
   async create<X extends ComputedMap = Record<never, never>>(
@@ -3184,28 +2773,7 @@ export class ZodJoinQuery<
     Base,
     B
   >;
-  /** @deprecated Use innerJoin(tableObject, ...). */
-  innerJoin<Name extends string, S2 extends ZodSchema>(
-    name: Name,
-    schema: S2,
-    on: SqlFragment,
-    options?: {
-      table?: string;
-      alias?: string;
-      columnMap?: ColumnMap;
-      columnCodecs?: ColumnCodecs;
-    }
-  ): ZodJoinQuery<T, K, I, Joined & { [P in Name]: RowFromSchema<S2> }, Base, B>;
-  innerJoin(target: unknown, second: unknown, third?: unknown, options?: unknown): unknown {
-    if (typeof target === "string") {
-      return this.legacyJoinOnQuery(
-        "inner",
-        target,
-        second as ZodSchema,
-        third as SqlFragment,
-        options
-      );
-    }
+  innerJoin(target: unknown, second: unknown): unknown {
     return this.addJoin("inner", target as never, second);
   }
 
@@ -3228,28 +2796,7 @@ export class ZodJoinQuery<
     Base,
     B
   >;
-  /** @deprecated Use leftJoin(tableObject, ...). */
-  leftJoin<Name extends string, S2 extends ZodSchema>(
-    name: Name,
-    schema: S2,
-    on: SqlFragment,
-    options?: {
-      table?: string;
-      alias?: string;
-      columnMap?: ColumnMap;
-      columnCodecs?: ColumnCodecs;
-    }
-  ): ZodJoinQuery<T, K, I, Joined & { [P in Name]: RowFromSchema<S2> | null }, Base, B>;
-  leftJoin(target: unknown, second: unknown, third?: unknown, options?: unknown): unknown {
-    if (typeof target === "string") {
-      return this.legacyJoinOnQuery(
-        "left",
-        target,
-        second as ZodSchema,
-        third as SqlFragment,
-        options
-      );
-    }
+  leftJoin(target: unknown, second: unknown): unknown {
     return this.addJoin("left", target as never, second);
   }
 
@@ -3297,56 +2844,17 @@ export class ZodJoinQuery<
     return this.addJoin("full", target, on) as never;
   }
 
-  private legacyJoinOnQuery(
-    mode: "inner" | "left",
-    name: string,
-    schema: ZodSchema,
-    on: SqlFragment,
-    options?: unknown
-  ): unknown {
-    if (!isZodSchemaLike(schema)) {
-      throw new QueryError(Errors.SELECT.INVALID_JOIN, { code: "INVALID_JOIN" });
-    }
-    const opts = (options ?? {}) as {
-      table?: string;
-      alias?: string;
-      columnMap?: ColumnMap;
-      columnCodecs?: ColumnCodecs;
-    };
-    const joinOptions = {
-      table: opts.table ?? name,
-      alias: opts.alias ?? name,
-      columns: Object.keys(schema.shape),
-      on,
-      columnMap: opts.columnMap,
-      columnCodecs: opts.columnCodecs,
-    };
-    const join =
-      mode === "inner"
-        ? this.join.innerJoin(name, joinOptions as never)
-        : this.join.leftJoin(name, joinOptions as never);
-    return new ZodJoinQuery(join as never, this.baseFields, this.baseColumnMap);
-  }
-
   where(
     predicate: (scope: JoinedScopeFor<B, T, Joined>) => JoinExpr
-  ): ZodJoinQuery<T, K, I, Joined, Base, B>;
-  /** @deprecated Use where((scope) => ...). */
-  where(conditions: WhereInput<T>): ZodJoinQuery<T, K, I, Joined, Base, B>;
-  where(
-    input: WhereInput<T> | ((scope: JoinedScopeFor<B, T, Joined>) => JoinExpr)
   ): ZodJoinQuery<T, K, I, Joined, Base, B> {
-    if (typeof input === "function") {
-      const predicateScope = new PredicateScope();
-      const expression = runInScope(predicateScope, () => {
-        const { scope } = this.joinRows();
-        return (input as (scope: Record<string, JoinRow<Row>>) => JoinExpr)(scope);
-      });
-      assertScopeComplete(predicateScope, expression);
-      const fragment = compileJoinExpr(expression, this.join.getSql());
-      return new ZodJoinQuery(this.join.whereRaw(fragment), this.baseFields, this.baseColumnMap);
-    }
-    return new ZodJoinQuery(this.join.where(input), this.baseFields, this.baseColumnMap);
+    const predicateScope = new PredicateScope();
+    const expression = runInScope(predicateScope, () => {
+      const { scope } = this.joinRows();
+      return (predicate as (scope: Record<string, JoinRow<Row>>) => JoinExpr)(scope);
+    });
+    assertScopeComplete(predicateScope, expression);
+    const fragment = compileJoinExpr(expression, this.join.getSql());
+    return new ZodJoinQuery(this.join.whereRaw(fragment), this.baseFields, this.baseColumnMap);
   }
 
   whereIf<V>(
@@ -3367,14 +2875,6 @@ export class ZodJoinQuery<
     ) => JoinColumn<unknown> | JoinSortTerm | readonly (JoinColumn<unknown> | JoinSortTerm)[]
   ): ZodJoinQuery<T, K, I, Joined, Base, B> {
     return this.buildOrder(selector);
-  }
-
-  orderByDescending(
-    selector: (
-      scope: JoinedScopeFor<B, T, Joined>
-    ) => JoinColumn<unknown> | JoinSortTerm | readonly (JoinColumn<unknown> | JoinSortTerm)[]
-  ): ZodJoinQuery<T, K, I, Joined, Base, B> {
-    return this.buildOrder(selector, "DESC");
   }
 
   private buildOrder(
@@ -3448,35 +2948,27 @@ export class ZodJoinQuery<
   select<TResult extends Record<string, JoinColumn<unknown>>>(
     selector: (scope: JoinedScopeFor<B, T, Joined>) => TResult
   ): ZodJoinProjectedQuery<T, K, I, Joined, JoinSelectResult<TResult>>;
-  /** @deprecated Use select((scope) => ({ alias: scope.table.column })). */
-  select<K2 extends SelectKeys<T>>(fields: K2): ZodJoinQuery<T, K2, I, Joined, Base, B>;
-  select<K2 extends SelectKeys<T>, TResult extends Record<string, JoinColumn<unknown>>>(
-    input: K2 | ((scope: JoinedScopeFor<B, T, Joined>) => TResult)
-  ):
-    | ZodJoinQuery<T, K2, I, Joined, Base, B>
-    | ZodJoinProjectedQuery<T, K, I, Joined, JoinSelectResult<TResult>> {
-    if (typeof input === "function") {
-      const { scope } = this.joinRows();
-      const result = (input as (scope: Record<string, JoinRow<Row>>) => TResult)(scope);
-      const projection: Array<JoinProjection[number]> = [];
-      for (const [alias, value] of Object.entries(result)) {
-        if (!isJoinColumn(value)) {
-          throw new QueryError(Errors.SELECT.INVALID_COLUMNS(alias), {
-            code: "INVALID_COLUMNS",
-          });
-        }
-        projection.push({ alias, tableAlias: value.alias, column: value.column });
+  select<TResult extends Record<string, JoinColumn<unknown>>>(
+    selector: (scope: JoinedScopeFor<B, T, Joined>) => TResult
+  ): ZodJoinProjectedQuery<T, K, I, Joined, JoinSelectResult<TResult>> {
+    const { scope } = this.joinRows();
+    const result = (selector as (scope: Record<string, JoinRow<Row>>) => TResult)(scope);
+    const projection: Array<JoinProjection[number]> = [];
+    for (const [alias, value] of Object.entries(result)) {
+      if (!isJoinColumn(value)) {
+        throw new QueryError(Errors.SELECT.INVALID_COLUMNS(alias), {
+          code: "INVALID_COLUMNS",
+        });
       }
-      if (projection.length === 0) {
-        throw new QueryError(Errors.SELECT.INVALID_COLUMNS(""), { code: "INVALID_COLUMNS" });
-      }
-      return new ZodJoinProjectedQuery(
-        this.join as unknown as JoinQuery<T, K, I, Joined>,
-        projection
-      );
+      projection.push({ alias, tableAlias: value.alias, column: value.column });
     }
-
-    return new ZodJoinQuery(this.join.select(input), this.baseFields, this.baseColumnMap);
+    if (projection.length === 0) {
+      throw new QueryError(Errors.SELECT.INVALID_COLUMNS(""), { code: "INVALID_COLUMNS" });
+    }
+    return new ZodJoinProjectedQuery(
+      this.join as unknown as JoinQuery<T, K, I, Joined>,
+      projection
+    );
   }
 
   findMany(): Promise<Array<Base & Joined>> {
@@ -3574,15 +3066,11 @@ export class ZodProjectedQuery<
 
   where(
     predicate: (row: RowProxy<RowFromSchema<S>>) => AnyPredicate<RowFromSchema<S>>
-  ): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>;
-  where(conditions: WhereInput<RowFromSchema<S>>): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>;
-  where(
-    input:
-      | WhereInput<RowFromSchema<S>>
-      | ((row: RowProxy<RowFromSchema<S>>) => AnyPredicate<RowFromSchema<S>>)
   ): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
-    const table = typeof input === "function" ? this.table.where(input) : this.table.where(input);
-    return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(table, this.computed);
+    return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(
+      this.table.where(predicate),
+      this.computed
+    );
   }
 
   whereRaw(fragment: SqlFragment): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
@@ -3595,13 +3083,6 @@ export class ZodProjectedQuery<
   whereUnique(where: Partial<RowFromSchema<S>>): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
     return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(
       this.table.whereUnique(where),
-      this.computed
-    );
-  }
-
-  orderBy(spec: SortSpec<RowFromSchema<S>>[]): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
-    return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(
-      this.table.orderBy(spec),
       this.computed
     );
   }
@@ -3666,20 +3147,9 @@ export class ZodProjectedQuery<
     );
   }
 
-  select<K2 extends SelectKeys<RowFromSchema<S>>>(
-    fields: K2
-  ): ZodProjectedQuery<S, K2, I, R, Inc, Sel, Cnt, X> {
-    return new ZodProjectedQuery<S, K2, I, R, Inc, Sel, Cnt, X>(
-      this.table.select(fields),
-      this.computed
-    );
-  }
-
   include<Name extends keyof R, K2 extends SelectKeys<RelationRow<R[Name]>> = ["*"]>(
     name: Name,
-    refine?:
-      | ((relation: RelationBuilder<R[Name]>) => RelationBuilder<R[Name], K2>)
-      | RelationOptions<R[Name], K2>
+    refine?: (relation: RelationBuilder<R[Name]>) => RelationBuilder<R[Name], K2>
   ): ZodProjectedQuery<S, K, I, R, Inc | Name, WithRelationSelection<Sel, Name, K2>, Cnt, X> {
     return new ZodProjectedQuery<
       S,
@@ -3710,33 +3180,6 @@ export class ZodProjectedQuery<
   ): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt | Name, X> {
     return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt | Name, X>(
       this.table.withCount(name, refine),
-      this.computed
-    );
-  }
-
-  whereRelated<Name extends keyof R>(
-    name: Name,
-    refine?: (relation: RelationFilter<R[Name]>) => RelationFilter<R[Name]>
-  ): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
-    return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(
-      this.table.whereRelated(name, refine),
-      this.computed
-    );
-  }
-
-  whereMissing<Name extends keyof R>(name: Name): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
-    return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(
-      this.table.whereMissing(name),
-      this.computed
-    );
-  }
-
-  whereEvery<Name extends keyof R>(
-    name: Name,
-    refine?: (relation: RelationFilter<R[Name]>) => RelationFilter<R[Name]>
-  ): ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X> {
-    return new ZodProjectedQuery<S, K, I, R, Inc, Sel, Cnt, X>(
-      this.table.whereEvery(name, refine),
       this.computed
     );
   }

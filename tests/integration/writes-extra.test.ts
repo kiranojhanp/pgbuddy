@@ -99,7 +99,10 @@ describe("write options and set queries", () => {
       { email: "c@example.com", status: "inactive", last_login: null },
     ]);
 
-    const rows = await users().select(["status"]).distinct().findMany();
+    const rows = await users()
+      .select((u) => ({ status: u.status }))
+      .distinct()
+      .findMany();
 
     expect(rows.map((row) => row.status).sort()).toEqual(["active", "inactive"]);
   });
@@ -113,10 +116,7 @@ describe("write options and set queries", () => {
 
     const rows = await users()
       .distinctOn(["status"])
-      .orderBy([
-        { column: "status", direction: "ASC" },
-        { column: "id", direction: "ASC" },
-      ])
+      .orderBy((u) => [u.status, u.id])
       .findMany();
 
     expect(rows).toHaveLength(2);
@@ -132,13 +132,13 @@ describe("write options and set queries", () => {
     ]);
 
     const ascending = await users()
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .cursor({ id: 1 })
       .findMany();
     expect(ascending.map((row) => row.id)).toEqual([2, 3]);
 
     const descending = await users()
-      .orderBy([{ column: "id", direction: "DESC" }])
+      .orderBy((u) => [u.id.desc()])
       .cursor({ id: 3 })
       .findMany();
     expect(descending.map((row) => row.id)).toEqual([2, 1]);
@@ -149,7 +149,7 @@ describe("write options and set queries", () => {
 
     await expect(
       users()
-        .orderBy([{ column: "email", direction: "ASC" }])
+        .orderBy((u) => [u.email])
         .cursor({ id: 1 })
         .findMany()
     ).rejects.toThrow(Errors.SELECT.INVALID_CURSOR);
@@ -177,7 +177,13 @@ describe("write options and set queries", () => {
     );
 
     expect(returned).toHaveLength(2);
-    expect((await users().where({ email: "a@example.com" }).findFirst())?.status).toBe("inactive");
+    expect(
+      (
+        await users()
+          .where((u) => u.email.eq("a@example.com"))
+          .findFirst()
+      )?.status
+    ).toBe("inactive");
   });
 
   test("createMany rejects invalid conflict options", async () => {
@@ -236,7 +242,7 @@ describe("write options and set queries", () => {
     });
 
     const [row] = await users()
-      .where({ email: "expr@example.com" })
+      .where((u) => u.email.eq("expr@example.com"))
       .update({ last_login: sql`now()` });
 
     expect(row?.last_login).toBeInstanceOf(Date);
@@ -293,13 +299,13 @@ describe("write options and set queries", () => {
     expect(created.lower).toBe("computed-write@example.com");
 
     const [updated] = await users()
-      .where({ email: "computed-write@example.com" })
+      .where((u) => u.email.eq("computed-write@example.com"))
       .update({ status: "inactive" }, { computed: { upper: sqlExpr<string>(sql`upper(status)`) } });
 
     expect(updated?.upper).toBe("INACTIVE");
 
     const [deleted] = await users()
-      .where({ email: "computed-write@example.com" })
+      .where((u) => u.email.eq("computed-write@example.com"))
       .delete({ computed: { lower: sqlExpr<string>(sql`lower(email)`) } });
 
     expect(deleted?.lower).toBe("computed-write@example.com");

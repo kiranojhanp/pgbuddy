@@ -32,8 +32,7 @@ const userTable = db.table('users', UserSchema);
 async function createUser(
   userData: Omit<UserInput, 'id' | 'created_at' | 'updated_at'>
 ) {
-  // Column lists are only for write-side RETURNING projections.
-  return userTable.select(['id', 'email']).create(userData);
+  return userTable.create(userData);
 }
 
 async function deactivateInactiveUsers(daysInactive: number) {

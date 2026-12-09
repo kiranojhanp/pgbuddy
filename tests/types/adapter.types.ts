@@ -20,13 +20,15 @@ declare const db: PgBuddyClient;
 
 async function check() {
   const users = db.table("users", UserSchema);
-  const rows = await users.where({ email: "a@example.com" }).findMany();
+  const rows = await users.where((u) => u.email.eq("a@example.com")).findMany();
   const _rows: User[] = rows;
 
   const created = await users.create({ id: 1, email: "a@example.com" });
   const _created: User = created;
 
-  const [updated] = (await users.where({ id: 1 }).update({ email: "b@example.com" })) as User[];
+  const [updated] = (await users
+    .where((u) => u.id.eq(1))
+    .update({ email: "b@example.com" })) as User[];
   const _updated: User | undefined = updated;
 
   const withPosts = db.table("users", UserSchema, {

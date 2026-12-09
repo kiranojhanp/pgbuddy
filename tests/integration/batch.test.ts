@@ -89,8 +89,12 @@ describe("client batch", () => {
 
   test("batches typed findMany and count builders", async () => {
     const [rows, count] = await db.batch([
-      users().where({ status: "active" }).findMany(),
-      users().where({ status: "active" }).count(),
+      users()
+        .where((u) => u.status.eq("active"))
+        .findMany(),
+      users()
+        .where((u) => u.status.eq("active"))
+        .count(),
     ]);
 
     expect(rows).toEqual([]);

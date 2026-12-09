@@ -89,17 +89,6 @@ const user = await userTable.upsert({
 - `setWhere` adds a `WHERE` to the `DO UPDATE` branch.
 - `computed` adds typed `RETURNING` expressions.
 
-### Insert with selected return fields
-
-```typescript
-const user = await userTable
-  .select(["id", "created_at"])
-  .create({ name: "John Doe", email: "john@example.com" });
-```
-
-The column-list `select` form remains for write `RETURNING` projections; the
-selector form is canonical for reads.
-
 ## Update
 
 ### Basic update
@@ -145,15 +134,6 @@ await userTable.where((u) => u.id.eq(id)).update({
 });
 ```
 
-### Update with selected return fields
-
-```typescript
-const updated = await userTable
-  .where((u) => u.id.eq(1))
-  .select(["id", "status", "updated_at"])
-  .update({ status: "inactive" });
-```
-
 ## Delete
 
 ### Basic delete
@@ -172,15 +152,6 @@ const [deleted] = await userTable
 const count = await userTable
   .where((u) => u.status.eq("inactive"))
   .delete({ returning: false });
-```
-
-### Delete with selected return fields
-
-```typescript
-const deleted = await userTable
-  .where((u) => u.id.eq(1))
-  .select(["id", "email"])
-  .delete();
 ```
 
 ## Row locking

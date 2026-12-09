@@ -53,7 +53,10 @@ describe("client DX", () => {
         .create({ id: 1, email: "commit@example.com", status: "active", last_login: null });
     });
 
-    const rows = await db.table("users", UserSchema).where({ id: 1 }).findMany();
+    const rows = await db
+      .table("users", UserSchema)
+      .where((u) => u.id.eq(1))
+      .findMany();
     expect(rows).toHaveLength(1);
   });
 
@@ -67,7 +70,10 @@ describe("client DX", () => {
       })
     ).rejects.toThrow("boom");
 
-    const rows = await db.table("users", UserSchema).where({ id: 2 }).findMany();
+    const rows = await db
+      .table("users", UserSchema)
+      .where((u) => u.id.eq(2))
+      .findMany();
     expect(rows).toHaveLength(0);
   });
 
@@ -89,7 +95,7 @@ describe("client DX", () => {
 
     const rows = await db
       .table("users", UserSchema)
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .findMany();
     expect(rows.map((row) => row.id)).toEqual([3]);
   });
@@ -112,21 +118,33 @@ describe("client DX", () => {
       .create({ id: 6, email: "throw@example.com", status: "active", last_login: null });
 
     await expect(
-      db.table("users", UserSchema).where({ id: 6 }).findFirstOrThrow()
+      db
+        .table("users", UserSchema)
+        .where((u) => u.id.eq(6))
+        .findFirstOrThrow()
     ).resolves.toMatchObject({
       email: "throw@example.com",
     });
     await expect(
-      db.table("users", UserSchema).where({ id: 6 }).findUniqueOrThrow()
+      db
+        .table("users", UserSchema)
+        .where((u) => u.id.eq(6))
+        .findUniqueOrThrow()
     ).resolves.toMatchObject({
       email: "throw@example.com",
     });
 
     await expect(
-      db.table("users", UserSchema).where({ id: 999 }).findFirstOrThrow()
+      db
+        .table("users", UserSchema)
+        .where((u) => u.id.eq(999))
+        .findFirstOrThrow()
     ).rejects.toThrow(Errors.QUERY.NO_ROWS);
     await expect(
-      db.table("users", UserSchema).where({ id: 999 }).findUniqueOrThrow()
+      db
+        .table("users", UserSchema)
+        .where((u) => u.id.eq(999))
+        .findUniqueOrThrow()
     ).rejects.toThrow(Errors.QUERY.NO_ROWS);
   });
 

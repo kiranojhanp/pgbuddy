@@ -66,19 +66,21 @@ describe("limits, counts, and transactions", () => {
   test("exists checks for matching rows", async () => {
     const users = db.table("users", UserSchema);
 
-    await expect(users.where({ status: "active" }).exists()).resolves.toBe(true);
-    await expect(users.where({ email: "missing@example.com" }).exists()).resolves.toBe(false);
+    await expect(users.where((u) => u.status.eq("active")).exists()).resolves.toBe(true);
+    await expect(users.where((u) => u.email.eq("missing@example.com")).exists()).resolves.toBe(
+      false
+    );
   });
 
   test("update and delete can return a count", async () => {
     const users = db.table("users", UserSchema);
 
     const updated = await users
-      .where({ status: "active" })
+      .where((u) => u.status.eq("active"))
       .update({ status: "inactive" }, { returning: false });
     expect(updated).toBe(2);
 
-    const deleted = await users.where({ status: "inactive" }).delete({ returning: false });
+    const deleted = await users.where((u) => u.status.eq("inactive")).delete({ returning: false });
     expect(deleted).toBe(4);
   });
 
@@ -99,40 +101,36 @@ describe("limits, counts, and transactions", () => {
   test("orderBy supports NULLS FIRST / NULLS LAST", async () => {
     const users = db.table("users", UserSchema);
 
-    const first = await users
-      .orderBy([{ column: "last_login", direction: "ASC", nulls: "first" }])
-      .findMany();
+    const first = await users.orderBy((u) => [u.last_login.nullsFirst()]).findMany();
     expect(first[0]?.last_login).toBeNull();
 
-    const last = await users
-      .orderBy([{ column: "last_login", direction: "ASC", nulls: "last" }])
-      .findMany();
+    const last = await users.orderBy((u) => [u.last_login.nullsLast()]).findMany();
     expect(last.at(-1)?.last_login).toBeNull();
   });
 
   test("aggregate supports count, distinct, sum, avg, min, and max", async () => {
-    const result = await db.table("users", UserSchema).aggregate({
-      count: true,
-      countDistinct: ["status"],
-      sum: ["id"],
-      avg: ["id"],
-      min: ["id"],
-      max: ["id"],
-    });
+    const result = await db.table("users", UserSchema).aggregate((a) => ({
+      count: a.count(),
+      distinct: a.countDistinct((u) => u.status),
+      total: a.sumInt((u) => u.id),
+      average: a.avg((u) => u.id),
+      minimum: a.min((u) => u.id),
+      maximum: a.max((u) => u.id),
+    }));
 
     expect(result.count).toBe(4);
-    expect(result.countDistinct.status).toBe(2);
-    expect(result.sum.id).toBe(10);
-    expect(result.avg.id).toBe(2.5);
-    expect(result.min.id).toBe(1);
-    expect(result.max.id).toBe(4);
+    expect(result.distinct).toBe(2);
+    expect(result.total).toBe(10n);
+    expect(Number(result.average)).toBe(2.5);
+    expect(result.minimum).toBe(1);
+    expect(result.maximum).toBe(4);
   });
 
   test("QueryError exposes stable codes", async () => {
     const users = db.table("users", UserSchema);
 
     await expect(
-      users.where({ email: "missing@example.com" }).findFirstOrThrow()
+      users.where((u) => u.email.eq("missing@example.com")).findFirstOrThrow()
     ).rejects.toMatchObject({ code: "NO_ROWS" });
 
     await expect(users.delete()).rejects.toMatchObject({ code: "NO_CONDITIONS" });
@@ -157,10 +155,7 @@ describe("limits, counts, and transactions", () => {
   test("composite cursors use lexicographic keyset pagination", async () => {
     const rows = await db
       .table("users", UserSchema)
-      .orderBy([
-        { column: "status", direction: "ASC" },
-        { column: "id", direction: "ASC" },
-      ])
+      .orderBy((u) => [u.status, u.id])
       .cursor({ status: "active", id: 2 })
       .findMany();
 
@@ -171,7 +166,7 @@ describe("limits, counts, and transactions", () => {
     await expect(
       db
         .table("users", UserSchema)
-        .orderBy([{ column: "id", direction: "ASC" }])
+        .orderBy((u) => [u.id])
         .cursor({ status: "active", id: 2 })
         .findMany()
     ).rejects.toThrow(Errors.SELECT.INVALID_CURSOR);
@@ -180,7 +175,7 @@ describe("limits, counts, and transactions", () => {
   test("computed fields extend find results", async () => {
     const rows = await db
       .table("users", UserSchema)
-      .where({ status: "active" })
+      .where((u) => u.status.eq("active"))
       .findMany({
         computed: {
           lowerEmail: sqlExpr<string>(sql`lower(email)`),
@@ -190,19 +185,10 @@ describe("limits, counts, and transactions", () => {
     expect(rows.map((row) => row.lowerEmail).sort()).toEqual(["a@example.com", "b@example.com"]);
   });
 
-  test("computed field aliases cannot collide with selected columns", async () => {
-    await expect(
-      db
-        .table("users", UserSchema)
-        .select(["id", "email"])
-        .findMany({ computed: { email: sqlExpr<string>(sql`lower(email)`) } })
-    ).rejects.toThrow(Errors.SELECT.INVALID_COLUMNS("email"));
-  });
-
   test("selectExpr is a chainable computed projection", async () => {
     const rows = await db
       .table("users", UserSchema)
-      .where({ status: "active" })
+      .where((u) => u.status.eq("active"))
       .selectExpr({ lowerEmail: sqlExpr<string>(sql`lower(email)`) })
       .findMany();
 
@@ -219,7 +205,7 @@ describe("limits, counts, and transactions", () => {
   test("orderByRaw combines with column ordering", async () => {
     const rows = await db
       .table("users", UserSchema)
-      .orderBy([{ column: "status", direction: "ASC" }])
+      .orderBy((u) => [u.status])
       .orderByRaw(sql`id DESC`)
       .findMany();
 
@@ -229,7 +215,7 @@ describe("limits, counts, and transactions", () => {
   test("distinctOnExpr supports expressions", async () => {
     const rows = await db
       .table("users", UserSchema)
-      .select(["status"])
+      .select((u) => ({ status: u.status }))
       .distinctOnExpr([sql`status`])
       .orderByRaw(sql`status ASC, id ASC`)
       .findMany();
@@ -265,7 +251,7 @@ describe("limits, counts, and transactions", () => {
     expect(created.last_login).toBeNull();
 
     const [updated] = await insertable
-      .where({ id: created.id })
+      .where((u) => u.id.eq(created.id))
       .update({ status: "inactive", last_login: undefined });
 
     expect(updated?.status).toBe("inactive");
@@ -274,8 +260,9 @@ describe("limits, counts, and transactions", () => {
   test("groupBy supports aggregates and having", async () => {
     const rows = await db
       .table("users", UserSchema)
-      .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
-      .orderBy([{ column: "status", direction: "ASC" }])
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, count: g.count() }))
+      .orderBy((r) => r.status.asc())
       .findMany();
 
     expect(rows).toEqual([
@@ -285,8 +272,9 @@ describe("limits, counts, and transactions", () => {
 
     const filtered = await db
       .table("users", UserSchema)
-      .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
-      .having(sql`count(*) > 2`)
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, count: g.count() }))
+      .having((r) => r.count.gt(2))
       .findMany();
 
     expect(filtered).toEqual([]);
@@ -339,17 +327,20 @@ describe("limits, counts, and transactions", () => {
     });
 
     await mapped.transaction(async (tx) => {
-      const row = await tx.table("users", UserSchema).where({ id: 1 }).findFirst();
+      const row = await tx
+        .table("users", UserSchema)
+        .where((u) => u.id.eq(1))
+        .findFirst();
       expect(row?.email).toBe("a@example.com");
     });
   });
 
   test("explain returns a query plan without executing by default", async () => {
     const users = db.table("users", UserSchema);
-    const plan = await users.where({ status: "active" }).explain();
+    const plan = await users.where((u) => u.status.eq("active")).explain();
     expect(plan.length).toBeGreaterThan(0);
 
-    const analyzed = await users.where({ status: "active" }).explain({ analyze: true });
+    const analyzed = await users.where((u) => u.status.eq("active")).explain({ analyze: true });
     expect(analyzed.length).toBeGreaterThan(0);
   });
 

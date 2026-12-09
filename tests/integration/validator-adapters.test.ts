@@ -43,7 +43,9 @@ describe("Valibot and Yup adapters", () => {
     const created = await users.create({ id: 1, email: "ada@example.com", status: "active" });
     expect(created.email).toBe("ada@example.com");
 
-    const [updated] = (await users.where({ id: 1 }).update({ status: "inactive" })) as Array<{
+    const [updated] = (await users
+      .where((u) => u.id.eq(1))
+      .update({ status: "inactive" })) as Array<{
       status: string;
     }>;
     expect(updated?.status).toBe("inactive");

@@ -11,8 +11,6 @@ import {
   type WhereInput,
 } from "./predicates";
 import type {
-  AggregateOptions,
-  AggregateResult,
   ColumnCodecs,
   ColumnMap,
   ComputedMap,
@@ -1850,9 +1848,7 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
   }
 
   /** @internal Execute a whole-table aggregate projection. */
-  async executeAggregate<X extends ComputedMap>(
-    aggregates: X
-  ): Promise<Array<Record<string, unknown>>> {
+  async executeAggregate<X extends ComputedMap>(aggregates: X): Promise<unknown[][]> {
     const entries = Object.entries(aggregates);
     if (entries.length === 0) {
       throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
@@ -1864,120 +1860,11 @@ export class Table<T extends Row, K extends SelectKeys<T> = ["*"], I extends Row
       (acc, part, index) => (index === 0 ? part : this.sql`${acc}, ${part}`),
       this.sql``
     );
-    const rows = await this.sql<Array<Record<string, unknown>>>`
+    return this.sql`
       SELECT ${selection}
       FROM ${this.sql(this.tableName)}
       ${buildWhereInputs(this.sql, this.whereInputs, this.nameOptions())}
-    `;
-    return this.decodeRows(rows) as Array<Record<string, unknown>>;
-  }
-
-  /**
-   * Aggregate matching records. Supports count, countDistinct, sum, avg, min,
-   * and max over columns. Use `groupBy()` for grouped aggregates.
-   */
-  async aggregate(options: AggregateOptions<T>): Promise<AggregateResult> {
-    if (!options || typeof options !== "object") {
-      throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
-    }
-
-    const parts: SqlFragment[] = [];
-    const countDistinct = options.countDistinct ?? [];
-    const sum = options.sum ?? [];
-    const sumInt = options.sumInt ?? [];
-    const avg = options.avg ?? [];
-    const min = options.min ?? [];
-    const max = options.max ?? [];
-
-    if (options.count) {
-      parts.push(this.sql`COUNT(*)::int8`);
-    }
-
-    for (const column of countDistinct) {
-      parts.push(this.sql`COUNT(DISTINCT ${this.sql(this.resolveColumn(column) as never)})::int8`);
-    }
-    for (const column of sum) {
-      parts.push(this.sql`SUM(${this.sql(this.resolveColumn(column) as never)})`);
-    }
-    for (const column of sumInt) {
-      parts.push(this.sql`SUM(${this.sql(this.resolveColumn(column) as never)})`);
-    }
-    for (const column of avg) {
-      parts.push(this.sql`AVG(${this.sql(this.resolveColumn(column) as never)})`);
-    }
-    for (const column of min) {
-      parts.push(this.sql`MIN(${this.sql(this.resolveColumn(column) as never)})`);
-    }
-    for (const column of max) {
-      parts.push(this.sql`MAX(${this.sql(this.resolveColumn(column) as never)})`);
-    }
-
-    if (parts.length === 0) {
-      throw new QueryError(Errors.SELECT.INVALID_AGGREGATE, { code: "INVALID_AGGREGATE" });
-    }
-
-    const combined = parts.reduce(
-      (acc, part, index) => (index === 0 ? part : this.sql`${acc}, ${part}`),
-      this.sql``
-    );
-
-    // Read by position: aggregate aliases are not stable under postgres.js
-    // column transforms (camelCase mapping).
-    const rows = await this.sql`
-            SELECT ${combined}
-            FROM ${this.sql(this.tableName)}
-            ${buildWhereInputs(this.sql, this.whereInputs, this.nameOptions())}
-        `.values();
-
-    const row = rows[0] as unknown[] | undefined;
-    const result: AggregateResult = {
-      countDistinct: {},
-      sum: {},
-      sumInt: {},
-      avg: {},
-      min: {},
-      max: {},
-    };
-
-    if (!row) return result;
-
-    let index = 0;
-
-    if (options.count) {
-      result.count = parseSafeCount(row[index]);
-      index += 1;
-    }
-
-    for (const column of countDistinct) {
-      result.countDistinct[column] = parseSafeCount(row[index]);
-      index += 1;
-    }
-    for (const column of sum) {
-      const value = row[index];
-      result.sum[column] = value === null || value === undefined ? null : Number(value);
-      index += 1;
-    }
-    for (const column of sumInt) {
-      const value = row[index];
-      result.sumInt[column] =
-        value === null || value === undefined ? null : BigInt(value as string);
-      index += 1;
-    }
-    for (const column of avg) {
-      const value = row[index];
-      result.avg[column] = value === null || value === undefined ? null : Number(value);
-      index += 1;
-    }
-    for (const column of min) {
-      result.min[column] = row[index];
-      index += 1;
-    }
-    for (const column of max) {
-      result.max[column] = row[index];
-      index += 1;
-    }
-
-    return result;
+    `.values() as Promise<unknown[][]>;
   }
 
   /**

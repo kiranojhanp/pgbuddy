@@ -51,7 +51,7 @@ describe("prepared statements", () => {
     });
 
     const users = db.table("users", UserSchema);
-    const execute = users.where({ id: 1 }).prepare();
+    const execute = users.where((u) => u.id.eq(1)).prepare();
 
     const first = await execute();
     const second = await execute();
@@ -66,7 +66,9 @@ describe("prepared statements", () => {
       email: z.string(),
     });
     const users = db.table("users", UserSchema);
-    const find = users.where({ id: db.param<number>("id") }).prepareParams<{ id: number }>();
+    const find = users
+      .where((u) => u.id.eq(db.param<number>("id")))
+      .prepareParams<{ id: number }>();
 
     expect(await find({ id: 1 })).toEqual([{ id: 1, email: "ada@example.com" }]);
     expect(await find({ id: 2 })).toEqual([{ id: 2, email: "grace@example.com" }]);

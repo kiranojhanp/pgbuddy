@@ -28,8 +28,8 @@ describe("toSQL", () => {
   test("inspects a SELECT without executing it", () => {
     const query = db
       .table("users", UserSchema)
-      .where({ status: "active" })
-      .orderBy([{ column: "id", direction: "DESC" }])
+      .where((u) => u.status.eq("active"))
+      .orderBy((u) => [u.id.desc()])
       .take(5)
       .toSQL();
 

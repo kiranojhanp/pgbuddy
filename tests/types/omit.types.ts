@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Table, ZodTable } from "../../src";
+import type { ZodTable } from "../../src";
 
 const AccountSchema = z.object({
   id: z.number(),
@@ -17,14 +17,3 @@ const _withoutId: Promise<Array<{ email: string; password_hash: string }>> = wit
 
 // @ts-expect-error - "missing" is not a schema column
 accounts.omit(["missing"]);
-
-interface AccountRow {
-  id: number;
-  email: string;
-  password_hash: string;
-}
-
-declare const table: Table<AccountRow>;
-
-const plainRows = table.omit(["password_hash"]).findMany();
-const _plainRows: Promise<Array<{ id: number; email: string }>> = plainRows;

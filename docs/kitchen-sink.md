@@ -1,22 +1,7 @@
 # Ecommerce Kitchen Sink
 
-The kitchen sink is a single runnable script that exercises the full pgbuddy
-surface against an ecommerce schema. Use it as the reference when you want to
-see how the pieces fit together.
-
-**File:** [`examples/ecommerce-kitchen-sink.ts`](https://github.com/kiranojhanp/pgbuddy/blob/master/examples/ecommerce-kitchen-sink.ts)
-
-## Run it
-
-```bash
-DATABASE_URL=postgres://postgres:postgres@localhost:5432/pgbuddy \
-  bun run example:kitchen-sink
-```
-
-The script drops and recreates its own tables. Point it at a disposable
-database only. It uses the source import (`../src`) rather than the published
-package, so it stays in sync with the repository. The example is typechecked by
-`bun run test:types`.
+The kitchen sink is a compact reference for the full pgbuddy surface against an
+ecommerce schema.
 
 ## Schema
 
@@ -51,10 +36,10 @@ It declares direct relations in both directions:
 | Plans | `explain()` |
 | Batch | `db.batch` with deferred builders and synchronous pending-query callback |
 | Pagination | `findManyAndCount` via a validated app-level table query helper |
-| Filtering | LINQ row predicates, `whereIf`, composable `and`/`or`/`not`, `whereRaw`; object and `WhereCondition[]` forms are deprecated |
+| Filtering | LINQ row predicates, `whereIf`, composable `and`/`or`/`not`, `whereRaw` |
 | Projection | selector `select`, `omit`, `distinct`, `distinctOn`, `distinctOnExpr`, `selectExpr`, `computed` |
 | Pagination | `skip`, `take`, `orderBy` selector arrays with `NULLS`, `orderByRaw`, single and composite `cursor` |
-| Relations | callback and declarative `include`, `withCount` refinement, `.any`/`.none`/`.all` quantifiers; `whereRelated`/`whereMissing`/`whereEvery` are deprecated aliases |
+| Relations | callback `include`, `withCount` refinement, `.any`/`.none`/`.all` quantifiers |
 | Joins | table-object `innerJoin`/`leftJoin`, `.as()` for self-joins, nested right rows by default, flat selector `select`, join-scope `where`/`orderBy`/`first` |
 | Grouping | `groupBy` selector, `select((g) => ...)`, projected `having`/`orderBy`, `groupByExpr` escape hatch, conditional `db.filtered`, grouped `findFirstOrThrow` |
 | Aggregates | `count`, `countBig`, `countDistinct`, `sum`, `sumInt`, `avg`, `min`, `max` |
@@ -89,9 +74,8 @@ const rows = await users
   .findMany();
 ```
 
-`include` and `withCount` refinements use the compact `RelationBuilder`, which
-keeps object equality and sort specs. The main query surface uses the selector
-callbacks shown below.
+`include` and `withCount` refinements use the same LINQ selectors as the main
+query surface, plus `take`.
 
 ### Computed fields and writes
 
@@ -187,12 +171,9 @@ await db.transaction(async (tx) => {
 - `having` receives the projected result after `select`; `orderBy` on a grouped
   query sorts projected names and aggregate sort terms.
 - Join `on` conditions are typed column predicates (`and`/`or` for compound
-  conditions) or the standalone `joinSql` tag; string/schema joins are
-  deprecated.
+  conditions) or the standalone `joinSql` tag.
 - Transaction retry is demonstrated on the read-only serializable total.
 - Infinite pagination includes both forward and backward pages.
 - Use qualified column names in `whereRaw`/`orderByRaw` for joins.
-- The linked example script still exercises a mix of canonical and deprecated
-  builder forms for coverage; the excerpts above show the canonical spelling.
 - Relations are read-only and support nested/through configs; relation writes
   are intentionally out of scope.

@@ -1,6 +1,6 @@
 import type { Sql } from "postgres";
 import { z } from "zod";
-import { PgBuddyClient, sqlExpr } from "../../src";
+import { PgBuddyClient } from "../../src";
 import { startPglite } from "../helpers/pglite";
 
 const UserSchema = z.object({
@@ -68,12 +68,14 @@ describe("column mapping", () => {
       },
     ]);
 
-    const found = await users().where({ fullName: "Ada Lovelace" }).findFirst();
+    const found = await users()
+      .where((u) => u.fullName.eq("Ada Lovelace"))
+      .findFirst();
     expect(found?.fullName).toBe("Ada Lovelace");
 
     const ordered = await users()
-      .select(["fullName", "createdAt"])
-      .orderBy([{ column: "createdAt", direction: "ASC" }])
+      .orderBy((u) => u.createdAt)
+      .select((u) => ({ fullName: u.fullName, createdAt: u.createdAt }))
       .findMany();
 
     expect(ordered.map((row) => row.fullName)).toEqual(["Ada Lovelace", "Grace Hopper"]);
@@ -83,34 +85,36 @@ describe("column mapping", () => {
     expect(omitted[0]).not.toHaveProperty("created_at");
     expect(omitted[0]?.fullName).toBe("Ada Lovelace");
 
-    const aggregated = await users().aggregate({
-      count: true,
-      countDistinct: ["fullName"],
-      sum: ["id"],
-    });
-    expect(aggregated.countDistinct.fullName).toBe(2);
-    expect(aggregated.sum.id).toBe(3);
+    const aggregated = await users().aggregate((a) => ({
+      count: a.count(),
+      distinct: a.countDistinct((u) => u.fullName),
+      total: a.sumInt((u) => u.id),
+    }));
+    expect(aggregated.count).toBe(2);
+    expect(aggregated.distinct).toBe(2);
+    expect(aggregated.total).toBe(3n);
 
     const grouped = await users()
-      .groupBy(["status"], { count: sqlExpr<number>(sql`count(*)::int`) })
+      .groupBy((u) => u.status)
+      .select((g) => ({ status: g.key, count: g.count() }))
       .findMany();
     expect(grouped).toEqual([{ status: "active", count: 2 }]);
 
     const distinct = await users()
-      .select(["status"])
+      .orderBy((u) => u.status)
       .distinctOn(["status"])
-      .orderBy([{ column: "status", direction: "ASC" }])
+      .select((u) => ({ status: u.status }))
       .findMany();
     expect(distinct).toEqual([{ status: "active" }]);
 
     const cursor = await users()
-      .orderBy([{ column: "createdAt", direction: "ASC" }])
+      .orderBy((u) => [u.createdAt])
       .cursor({ createdAt: new Date("2026-01-01T00:00:00Z") })
       .findMany();
     expect(cursor.map((row) => row.fullName)).toEqual(["Grace Hopper"]);
 
     const [updated] = await users()
-      .where({ email: "grace@example.com" })
+      .where((u) => u.email.eq("grace@example.com"))
       .update({ fullName: "Grace Brewster Hopper" });
     expect(updated?.fullName).toBe("Grace Brewster Hopper");
 

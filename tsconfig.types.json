@@ -3,6 +3,11 @@
   "compilerOptions": {
     "skipLibCheck": true
   },
-  "include": ["src/**/*.ts", "tests/types/**/*.ts", "examples/ecommerce-kitchen-sink.ts", "examples/chainable-api.ts"],
-  "exclude": ["node_modules"]
+  "include": [
+    "src/**/*.ts",
+    "tests/types/**/*.ts"
+  ],
+  "exclude": [
+    "node_modules"
+  ]
 }

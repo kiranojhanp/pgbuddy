@@ -33,7 +33,7 @@ describe("SELECT streaming and cancellation", () => {
     const users = db.table("users", UserSchema);
     const batches: Array<Array<{ id: number; email: string }>> = [];
 
-    for await (const batch of users.orderBy([{ column: "id", direction: "ASC" }]).stream(2)) {
+    for await (const batch of users.orderBy((u) => [u.id]).stream(2)) {
       batches.push(batch);
     }
 

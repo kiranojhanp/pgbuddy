@@ -3,8 +3,7 @@
   "version": "2.0.0",
   "description": "A lightweight set of helper functions for Postgres.js to simplify simple CRUD operations.",
   "files": [
-    "dist/*",
-    "eslint/*"
+    "dist/*"
   ],
   "types": "dist/index.d.mts",
   "main": "dist/index.cjs.js",
@@ -24,8 +23,7 @@
       "types": "./dist/adapters/yup.d.ts",
       "require": "./dist/adapters/yup.cjs.js",
       "import": "./dist/adapters/yup.esm.js"
-    },
-    "./eslint": "./eslint/pgbuddy.cjs"
+    }
   },
   "scripts": {
     "dev": "tsup --watch",
@@ -38,7 +36,6 @@
     "test:watch": "bun test --watch",
     "test:coverage": "bun test --coverage",
     "test:types": "tsc -p tsconfig.types.json --noEmit",
-    "example:kitchen-sink": "bun run examples/ecommerce-kitchen-sink.ts",
     "bench": "bun run bench/compare-query.ts",
     "banner": "bash scripts/generate-banner.sh"
   },

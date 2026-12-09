@@ -110,8 +110,7 @@ const users = await userTable
   .findMany();
 ```
 
-`orderByDescending`, `thenBy`, and `thenByDescending` remain as compatibility
-aliases. `orderByRaw` adds an expression and combines with the selector form:
+`orderByRaw` adds an expression and combines with the selector form:
 
 ```typescript
 await userTable
@@ -212,9 +211,9 @@ const rows = await userTable
   .findMany();
 ```
 
-`having` / `orderBy` refer to projected names. The pre-select `g` form is
-deprecated. `sum()` returns `string`; `sumInt()` returns `bigint` and rejects
-non-integer schemas while building the query. Relations are not available on
+`having` / `orderBy` refer to projected names. `sum()` returns `string`;
+`sumInt()` returns `bigint` and rejects non-integer schemas while building the
+query. Relations are not available on
 grouped results.
 
 Whole-table aggregates use the same projection shape:

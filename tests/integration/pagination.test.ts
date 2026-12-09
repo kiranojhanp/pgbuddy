@@ -40,8 +40,8 @@ describe("findManyAndCount", () => {
   test("returns a page and the filtered total", async () => {
     const users = db.table("users", UserSchema);
     const { rows, total } = await users
-      .where({ status: "active" })
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .where((u) => u.status.eq("active"))
+      .orderBy((u) => [u.id])
       .skip(1)
       .take(2)
       .findManyAndCount();
@@ -56,7 +56,7 @@ describe("findManyAndCount", () => {
   test("returns total on an empty page", async () => {
     const users = db.table("users", UserSchema);
     const { rows, total } = await users
-      .orderBy([{ column: "id", direction: "ASC" }])
+      .orderBy((u) => [u.id])
       .skip(100)
       .take(10)
       .findManyAndCount();
@@ -66,7 +66,7 @@ describe("findManyAndCount", () => {
   });
 
   test("returns a next cursor and continues with keyset pagination", async () => {
-    const users = db.table("users", UserSchema).orderBy([{ column: "id", direction: "ASC" }]);
+    const users = db.table("users", UserSchema).orderBy((u) => [u.id]);
 
     const first = await users.take(2).findManyInfinite();
     expect(first.rows.map((row) => row.id)).toEqual([1, 2]);
@@ -93,13 +93,13 @@ describe("findManyAndCount", () => {
   test("requires orderBy and take for infinite pages", async () => {
     const users = db.table("users", UserSchema);
     await expect(users.take(2).findManyInfinite()).rejects.toBeInstanceOf(QueryError);
-    await expect(
-      users.orderBy([{ column: "id", direction: "ASC" }]).findManyInfinite()
-    ).rejects.toBeInstanceOf(QueryError);
+    await expect(users.orderBy((u) => [u.id]).findManyInfinite()).rejects.toBeInstanceOf(
+      QueryError
+    );
   });
 
   test("supports backward keyset pages", async () => {
-    const users = db.table("users", UserSchema).orderBy([{ column: "id", direction: "ASC" }]);
+    const users = db.table("users", UserSchema).orderBy((u) => [u.id]);
 
     const older = await users.cursor({ id: 4 }).take(2).findManyInfinite({ direction: "backward" });
     expect(older.rows.map((row) => row.id)).toEqual([2, 3]);

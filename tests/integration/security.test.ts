@@ -74,7 +74,7 @@ describe("Security hardening", () => {
       const users = db.table("users", UserSchema, { allowedColumns: allowed });
 
       await expect(
-        users.where({ email: "ada@example.com" }).update({ id: 999 } as Partial<User>)
+        users.where((u) => u.email.eq("ada@example.com")).update({ id: 999 } as Partial<User>)
       ).rejects.toThrow(Errors.UPDATE.COLUMN_NOT_ALLOWED("id"));
     });
 
@@ -133,7 +133,9 @@ describe("Security hardening", () => {
     test("findUnique still fetches two rows when maxTake is 1", async () => {
       const users = db.table("users", UserSchema, { maxTake: 1 });
 
-      await expect(users.where({ email: "ada@example.com" }).findUnique()).resolves.toMatchObject({
+      await expect(
+        users.where((u) => u.email.eq("ada@example.com")).findUnique()
+      ).resolves.toMatchObject({
         email: "ada@example.com",
       });
 
@@ -149,9 +151,9 @@ describe("Security hardening", () => {
 
   describe("undefined values", () => {
     test("where rejects undefined values with a QueryError", () => {
-      expect(() =>
-        db.table("users", UserSchema).where({ status: undefined } as unknown as Partial<User>)
-      ).toThrow(QueryError);
+      expect(() => db.table("users", UserSchema).where((u) => u.status.eq(undefined))).toThrow(
+        QueryError
+      );
     });
 
     test("create omits undefined values", async () => {
@@ -176,17 +178,6 @@ describe("Security hardening", () => {
 
       expect(rows).toHaveLength(1);
       expect(rows[0]?.email).toBe("ada@example.com");
-    });
-
-    test("mutating orderBy specs after building does not change the query", async () => {
-      const spec = [{ column: "email" as const, direction: "ASC" as const }];
-      const query = db.table("users", UserSchema).orderBy(spec);
-
-      spec[0] = { column: "email", direction: "DESC" };
-
-      const rows = await query.findMany();
-
-      expect(rows.map((row) => row.email)).toEqual(["ada@example.com", "grace@example.com"]);
     });
   });
 

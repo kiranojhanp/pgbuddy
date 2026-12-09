@@ -56,19 +56,6 @@ describe("schema-derived projection", () => {
     expect(rows[0]).not.toHaveProperty("internal_note");
   });
 
-  test("select('*') expands to schema columns", async () => {
-    await accounts().create({
-      id: 2,
-      email: "star@example.com",
-      password_hash: "hash",
-    });
-
-    const rows = await accounts().select(["*"]).findMany();
-
-    expect(rows[0]).not.toHaveProperty("internal_note");
-    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(["email", "id", "password_hash"]);
-  });
-
   test("omit removes columns from the schema projection", async () => {
     await accounts().create({
       id: 3,
@@ -87,19 +74,6 @@ describe("schema-derived projection", () => {
     expect(() => accounts().omit(["missing" as unknown as "password_hash"])).toThrow();
   });
 
-  test("columns outside the schema are never selected", async () => {
-    await accounts().create({
-      id: 4,
-      email: "unmapped@example.com",
-      password_hash: "hash",
-    });
-
-    const rows = await accounts().select(["*"]).findMany();
-
-    expect(rows[0]).not.toHaveProperty("internal_note");
-    expect(Object.keys(rows[0] ?? {}).sort()).toEqual(["email", "id", "password_hash"]);
-  });
-
   test("orderByRaw orders by an expression", async () => {
     await accounts().createMany([
       { id: 7, email: "b@example.com", password_hash: "hash" },
@@ -107,7 +81,7 @@ describe("schema-derived projection", () => {
     ]);
 
     const rows = await accounts()
-      .select(["id", "email"])
+      .select((u) => ({ id: u.id, email: u.email }))
       .orderByRaw(sql`lower(email) ASC`)
       .findMany();
 
