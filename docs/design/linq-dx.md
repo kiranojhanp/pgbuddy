@@ -311,21 +311,102 @@ The inner lambda opens its own scope and receives a row proxy typed from the rel
 
 Add the terminal `all(predicate)` with the same null rule.
 
-## Phase 4: Joins
+## Phase 4: Joins (revised)
+
+The join surface takes table objects, not a string plus schema. The table already
+knows its name, schema, and mapping.
 
 ```ts
-users.innerJoin("posts", PostSchema, (u, p) => u.id.eq(p.user_id));
+users.innerJoin(posts, (u, p) => u.id.eq(p.userId));
 ```
 
-This requires the AST extension identified in the design review:
+### Key-selector form
 
-- qualified column references,
-- comparisons between two column references (a handle passed as an argument counts as consumed),
-- alias-aware proxy columns.
+For the common equi-join, provide LINQ's `on a equals b` shape:
 
-Keep the raw join-condition form as the escape hatch. A join alias must not collide with a declared relation name.
+```ts
+users.innerJoin(posts, (u) => u.id, (p) => p.userId);
+```
 
-## Phase 5: Grouping and aggregates
+The callback form remains for compound or non-equality conditions. The key
+selector form must type-check that both sides are comparable.
+
+### Aliases and self-joins
+
+`as` returns a join target, not a string:
+
+```ts
+const manager = users.as("manager");
+users.leftJoin(manager, (u, m) => u.managerId.eq(m.id));
+```
+
+Join targets keep their schema and alias together. Aliases must not collide with
+other aliases or relation names.
+
+### Compound conditions
+
+Use the same `and` / `or` vocabulary as `where`:
+
+```ts
+users.innerJoin(posts, (u, p) => and(u.id.eq(p.userId), p.published.eq(true)));
+users.innerJoin(posts, (u, p) => u.id.eq(p.userId).and(p.published.eq(true)));
+```
+
+Do not introduce a second boolean vocabulary for joins.
+
+### Raw escape hatch
+
+The raw join escape hatch must be alias-aware and parameterized:
+
+```ts
+users.innerJoin(posts, (u, p) => sql`${u.id} = ${p.userId} AND ${p.deletedAt} IS NULL`);
+```
+
+Column references interpolate as qualified identifiers; other values become
+bound parameters. This requires a join-aware `sql` tag or a join callback
+argument that exposes one.
+
+### Left joins
+
+Inside the ON callback, joined columns are non-null. Only the result scope
+becomes nullable:
+
+```ts
+leftJoin<A extends string, R>(
+  target: Table<A, R>,
+  on: (scope: Scope & Record<A, Ref<R>>) => Predicate
+): Query<Scope & Record<A, Nullable<R>>>
+```
+
+Give nullable columns `isNull`, `isNotNull`, and `coalesce` / `orElse` helpers
+so consumers can project a fallback value.
+
+### More than two tables
+
+Positional arguments become unreadable past two joins. Support a scope object
+that is also positionally spreadable:
+
+```ts
+.where(({ users, posts, comments }) => ...)
+```
+
+The object form is the recommended form for three or more tables.
+
+### Build order
+
+1. `ColumnRef` carrying `{ alias, column }`, with proxies created per alias.
+2. Column-to-column predicate nodes for `eq`, `ne`, `lt`, `gt`, and friends,
+   accepting a literal or another `ColumnRef`.
+3. Scope type `Record<alias, Row>`, threaded through `where`, `select`, and
+   `orderBy`.
+4. `leftJoin` / `rightJoin` / `fullJoin` nullability mapping.
+5. Alias-aware `sql` tagged-template interpolation.
+
+Keep the raw join-condition form as the escape hatch. A join alias must not
+collide with a declared relation name. Mark the old string/schema join overload
+deprecated once the table-object form ships.
+
+## Phase 5: Grouping and aggregates (revised)
 
 ```ts
 orders
@@ -338,12 +419,47 @@ orders
   }));
 ```
 
-This is the highest-risk type-system phase and comes last. Before implementing it, lock the aggregate value policy:
+### Aggregate surface
 
-- `count` returns `number` with an explicit cast.
-- Integer `sum` / `avg` return `number` with a documented cast.
-- `numeric` / `decimal` return `string` unless PgBuddy introduces a decimal type.
-- Do not silently type aggregate values as `number` when PostgreSQL returns strings.
+Keep the LINQ-friendly selector methods and add the missing ones:
+
+- `g.count()`
+- `g.countDistinct((o) => o.userId)`
+- `g.sum((o) => o.total)`
+- `g.avg((o) => o.total)`
+- `g.min((o) => o.created_at)`
+- `g.max((o) => o.created_at)`
+
+Composite keys use objects:
+
+```ts
+orders.groupBy((o) => ({ status: o.status, region: o.region }));
+// g.key.status, g.key.region
+```
+
+`orderBy` must accept aggregate expressions:
+
+```ts
+.orderByDescending((g) => g.sum((o) => o.total))
+```
+
+### Aggregate result policy
+
+Lock this before implementation:
+
+| Aggregate | PostgreSQL | TypeScript | SQL/typing |
+| --- | --- | --- | --- |
+| `count()` | bigint string | `number` | cast `::int` |
+| `countBig()` | bigint string | `bigint` | opt-in huge-table count |
+| `sum(int)` | bigint string | `bigint` | parse in the driver |
+| `sum(numeric)` | numeric string | `string` | never silently coerce |
+| `avg(...)` | numeric string | `string` | explicit `.toNumber()` opt-in |
+| `min` / `max` | same as column | column type | nullable only when the column is |
+
+Grouped aggregates are nullable only when the source column is nullable; groups
+are never empty. Whole-table aggregates without `groupBy` are always nullable.
+
+This is the highest-risk type-system phase and comes last.
 
 ## Phase 6: Docs and deprecations
 

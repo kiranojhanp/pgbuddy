@@ -1,6 +1,6 @@
 import type { Sql } from "postgres";
 import { z } from "zod";
-import { and, eq, or, PgBuddyClient, QueryError, type RowProxy } from "../../src";
+import { and, andJoin, eq, or, PgBuddyClient, QueryError, type RowProxy } from "../../src";
 import { startPglite } from "../helpers/pglite";
 
 const UserSchema = z.object({
@@ -105,6 +105,8 @@ describe("LINQ-style where", () => {
   });
 
   const users = () => db.table("linq_users", UserSchema);
+
+  const posts = () => db.table("linq_posts", PostSchema);
 
   const usersWithPosts = () =>
     db.table("linq_users", UserSchema, {
@@ -285,6 +287,33 @@ describe("LINQ-style where", () => {
       .orderBy((u) => u.id)
       .findMany();
     expect(noneFlagged.map((row) => row.id)).toEqual([1, 2]);
+  });
+
+  test("supports table-object joins", async () => {
+    const rows = await users()
+      .innerJoin(posts().as("posts"), (u, p) => u.id.eq(p.user_id))
+      .where((u) => u.email.eq("ada@example.com"))
+      .findMany();
+
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.posts.published)).toEqual([true, false]);
+
+    const keyed = await users()
+      .innerJoin(
+        posts(),
+        (u) => u.id,
+        (p) => p.user_id
+      )
+      .where((u) => u.email.eq("grace@example.com"))
+      .findMany();
+    expect(keyed).toHaveLength(1);
+
+    const aliased = await users()
+      .innerJoin(posts().as("p"), (u, p) => andJoin(u.id.eq(p.user_id), p.published.eq(true)))
+      .where((u) => u.email.eq("ada@example.com"))
+      .findMany();
+    expect(aliased).toHaveLength(1);
+    expect(aliased[0]?.p.published).toBe(true);
   });
 
   test("supports reusable filters and dynamic lists", async () => {

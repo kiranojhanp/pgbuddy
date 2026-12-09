@@ -1,0 +1,143 @@
+import type { Row, Sql } from "postgres";
+import type { ColumnMap, SqlFragment } from "../types";
+
+const JOIN_EXPR = Symbol("pgbuddy.joinExpr");
+const JOIN_COLUMN = Symbol("pgbuddy.joinColumn");
+
+export interface JoinExpr {
+  readonly [JOIN_EXPR]: true;
+  and(other: JoinExpr): JoinExpr;
+  or(other: JoinExpr): JoinExpr;
+  not(): JoinExpr;
+}
+
+export interface JoinColumn<V> {
+  readonly [JOIN_COLUMN]: true;
+  readonly alias: string;
+  readonly column: string;
+  eq(value: V | JoinColumn<V>): JoinExpr;
+  ne(value: V | JoinColumn<V>): JoinExpr;
+  gt(value: V | JoinColumn<V>): JoinExpr;
+  gte(value: V | JoinColumn<V>): JoinExpr;
+  lt(value: V | JoinColumn<V>): JoinExpr;
+  lte(value: V | JoinColumn<V>): JoinExpr;
+  in(values: readonly V[]): JoinExpr;
+  isNull(): JoinExpr;
+  isNotNull(): JoinExpr;
+}
+
+export type JoinRow<T extends Row> = {
+  [K in keyof T]-?: JoinColumn<T[K]>;
+};
+
+export type JoinTargetLike<S> = {
+  getTableName(): string;
+  getFieldNames(): readonly string[];
+  getSchema(): S;
+  getNameOptions(): { columnMap?: ColumnMap };
+};
+
+export type JoinTarget<S, A extends string = string> = {
+  readonly __pgbuddyJoinTarget: true;
+  readonly table: JoinTargetLike<S>;
+  readonly alias: A;
+  readonly fields: readonly string[];
+};
+
+const makeExpr = (compile: (sql: Sql<Record<string, unknown>>) => SqlFragment): JoinExpr => {
+  const expr = {
+    [JOIN_EXPR]: true as const,
+    and(other: JoinExpr) {
+      return makeExpr((sql) => sql`(${compile(sql)}) AND (${compileJoinExpr(other, sql)})`);
+    },
+    or(other: JoinExpr) {
+      return makeExpr((sql) => sql`(${compile(sql)}) OR (${compileJoinExpr(other, sql)})`);
+    },
+    not() {
+      return makeExpr((sql) => sql`NOT (${compile(sql)})`);
+    },
+  } as JoinExpr;
+  (expr as { compile?: unknown }).compile = compile;
+  return expr;
+};
+
+const isJoinExpr = (value: unknown): value is JoinExpr =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { [JOIN_EXPR]?: unknown })[JOIN_EXPR] === true;
+
+export const isJoinColumn = (value: unknown): value is JoinColumn<unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { [JOIN_COLUMN]?: unknown })[JOIN_COLUMN] === true;
+
+const columnRef = (sql: Sql<Record<string, unknown>>, column: JoinColumn<unknown>): SqlFragment =>
+  sql`${sql(column.alias)}.${sql(column.column)}`;
+
+const compare = (left: JoinColumn<unknown>, operator: string, value: unknown): JoinExpr =>
+  makeExpr((sql) => {
+    const right = isJoinColumn(value) ? columnRef(sql, value) : sql`${value}`;
+    return sql`${columnRef(sql, left)} ${sql.unsafe(operator)} ${right}`;
+  });
+
+const makeColumn = (alias: string, column: string): JoinColumn<unknown> => {
+  const handle = {
+    [JOIN_COLUMN]: true as const,
+    alias,
+    column,
+    eq: (value: unknown) => compare(handle, "=", value),
+    ne: (value: unknown) => compare(handle, "<>", value),
+    gt: (value: unknown) => compare(handle, ">", value),
+    gte: (value: unknown) => compare(handle, ">=", value),
+    lt: (value: unknown) => compare(handle, "<", value),
+    lte: (value: unknown) => compare(handle, "<=", value),
+    in: (values: readonly unknown[]) =>
+      makeExpr((sql) => sql`${columnRef(sql, handle)} = ANY(${values as never})`),
+    isNull: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS NULL`),
+    isNotNull: () => makeExpr((sql) => sql`${columnRef(sql, handle)} IS NOT NULL`),
+  } as JoinColumn<unknown>;
+  return handle;
+};
+
+export function createJoinRow<T extends Row>(
+  fields: readonly string[],
+  alias: string,
+  columnMap?: ColumnMap
+): JoinRow<T> {
+  const available = new Set(fields);
+  return new Proxy({} as JoinRow<T>, {
+    get(_target, key) {
+      if (typeof key !== "string" || !available.has(key)) {
+        throw new Error(`Unknown join column "${String(key)}"`);
+      }
+      return makeColumn(alias, columnMap?.[key] ?? key);
+    },
+  });
+}
+
+export const isJoinTarget = (value: unknown): value is JoinTarget<unknown> =>
+  typeof value === "object" &&
+  value !== null &&
+  (value as { __pgbuddyJoinTarget?: unknown }).__pgbuddyJoinTarget === true;
+
+export function compileJoinExpr(expr: JoinExpr, sql: Sql<Record<string, unknown>>): SqlFragment {
+  if (!isJoinExpr(expr)) {
+    throw new Error("Invalid join expression");
+  }
+  const compile = (expr as { compile?: (sql: Sql<Record<string, unknown>>) => SqlFragment })
+    .compile;
+  if (!compile) throw new Error("Invalid join expression");
+  return compile(sql);
+}
+
+export function andJoin(...expressions: JoinExpr[]): JoinExpr {
+  if (expressions.length === 0) return makeExpr((sql) => sql`TRUE`);
+  return expressions.reduce((left, right) => left.and(right));
+}
+
+export function orJoin(...expressions: JoinExpr[]): JoinExpr {
+  if (expressions.length === 0) return makeExpr((sql) => sql`FALSE`);
+  return expressions.reduce((left, right) => left.or(right));
+}
+
+export const joinColumn = makeColumn;

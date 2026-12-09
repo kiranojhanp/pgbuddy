@@ -97,3 +97,27 @@ usersWithPosts.where((u) => u.posts.every((p) => p.published.eq(true)));
 usersWithPosts.where((u) => u.comments.some());
 // @ts-expect-error - relation predicate must match the related row
 usersWithPosts.where((u) => u.posts.some((p) => p.email.eq("x")));
+
+const posts = db.table("posts", PostSchema);
+
+usersWithPosts.innerJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id));
+usersWithPosts.innerJoin(
+  posts.as("posts"),
+  (u) => u.id,
+  (p) => p.user_id
+);
+const joined = usersWithPosts.leftJoin(posts.as("posts"), (u, p) => u.id.eq(p.user_id)).findMany();
+const _joined: Promise<Array<User & { posts: z.output<typeof PostSchema> | null }>> = joined;
+
+// @ts-expect-error - key selectors must have comparable types
+usersWithPosts.innerJoin(
+  posts.as("posts"),
+  (u) => u.email,
+  (p) => p.user_id
+);
+usersWithPosts.innerJoin(
+  posts.as("posts"),
+  // @ts-expect-error - unknown source column
+  (u) => u.missing,
+  (p) => p.user_id
+);
